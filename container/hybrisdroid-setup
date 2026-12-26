@@ -15,6 +15,12 @@ mkdir -p "$ROOTFS" "$LXC_DIR" "$DATA_DIR" "$OVL_DIR"
 mkdir -p "$ROOTFS"/{dev,proc,sys,data,system,system_ext,product,vendor,odm,apex,tmp,run/xdg,mnt,storage}
 mkdir -p "$ROOTFS/dev/pts" "$ROOTFS/dev/socket" "$ROOTFS/dev/__properties__" "$ROOTFS/sys/fs/cgroup"
 mkdir -p "$OVL_DIR"/{system_upper,system_work}
+# Standard Android root symlinks into /system
+ln -sfn system/bin "$ROOTFS/bin"
+ln -sfn system/etc "$ROOTFS/etc"
+ln -sfn system/lib "$ROOTFS/lib"
+ln -sfn system/lib64 "$ROOTFS/lib64"
+ln -sfn /system/bin/init "$ROOTFS/init"
 
 cat > "$LXC_DIR/config" <<EOF
 # HybrisDroid LXC configuration (generated from profile: $DEVICE_CODENAME)
@@ -71,9 +77,9 @@ lxc.mount.entry = $HOST_WAYLAND_SOCKET run/xdg/wayland-0 none bind,create=file,o
 lxc.mount.entry = $HOST_PULSE_SOCKET run/xdg/pulse/native none bind,create=file,optional 0 0
 
 # Isolated tmpfs for /tmp and Android runtime dirs
-lxc.mount.entry = tmpfs tmp tmpfs nosuid,nodev,mode=1777 0 0
-lxc.mount.entry = tmpfs dev/socket tmpfs nosuid,nodev,mode=0755 0 0
-lxc.mount.entry = tmpfs dev/__properties__ tmpfs nosuid,nodev,mode=0755 0 0
+lxc.mount.entry = tmpfs tmp tmpfs nosuid,nodev,mode=1777,create=dir 0 0
+lxc.mount.entry = tmpfs dev/socket tmpfs nosuid,nodev,mode=0755,create=dir 0 0
+lxc.mount.entry = tmpfs dev/__properties__ tmpfs nosuid,nodev,mode=0755,create=dir 0 0
 EOF
 
 echo "hybrisdroid-setup: generated $LXC_DIR/config"

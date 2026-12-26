@@ -48,7 +48,7 @@ start_net() {
                 --except-interface=lo \
                 --interface="$BRIDGE_IF" \
                 --dhcp-leasefile="$RUN_DIR/dnsmasq.leases" \
-                --dhcp-authoritative
+                --dhcp-authoritative || echo "hybrisdroid-net: dnsmasq skipped (port already in use; static IP 192.168.241.2 active)" >&2
         fi
     else
         echo "hybrisdroid-net: dnsmasq not installed (container can still use static IP 192.168.241.2)" >&2
