@@ -15,7 +15,8 @@ mkdir -p "$ROOTFS" "$LXC_DIR" "$DATA_DIR" "$OVL_DIR"
 mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/data" "$ROOTFS/system" \
          "$ROOTFS/system_ext" "$ROOTFS/product" "$ROOTFS/vendor" "$ROOTFS/odm" \
          "$ROOTFS/apex" "$ROOTFS/bootstrap-apex" "$ROOTFS/linkerconfig" \
-         "$ROOTFS/tmp" "$ROOTFS/run/xdg" "$ROOTFS/mnt" "$ROOTFS/storage" \
+         "$ROOTFS/tmp" "$ROOTFS/run/xdg" "$ROOTFS/mnt/host_apex" \
+         "$ROOTFS/mnt/host_linkerconfig" "$ROOTFS/storage" \
          "$ROOTFS/dev/pts" "$ROOTFS/dev/socket" "$ROOTFS/dev/__properties__" \
          "$ROOTFS/sys/fs/cgroup" "$ROOTFS/usr/libexec/droid-hybris/system/lib64" \
          "$ROOTFS/usr/libexec/droid-hybris/system/etc/init/hw" \
@@ -64,8 +65,8 @@ lxc.mount.entry = /system_ext system_ext none bind,ro,create=dir 0 0
 lxc.mount.entry = /product product none bind,ro,create=dir 0 0
 lxc.mount.entry = /vendor vendor none bind,ro,create=dir 0 0
 lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
-lxc.mount.entry = /apex apex none rbind,ro,create=dir 0 0
-lxc.mount.entry = /linkerconfig linkerconfig none rbind,ro,create=dir 0 0
+lxc.mount.entry = /apex mnt/host_apex none rbind,ro,rslave,create=dir 0 0
+lxc.mount.entry = /linkerconfig mnt/host_linkerconfig none rbind,ro,rslave,create=dir 0 0
 lxc.mount.entry = /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /sbin/droid-hal-init sbin/droid-hal-init none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/coldboot_done dev/.coldboot_done none bind,ro,create=file 0 0

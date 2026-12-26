@@ -1,0 +1,77 @@
+#!/bin/sh
+# Start the isolated HybrisDroid Android 14 LXC container and restore /apex + /linkerconfig
+# inside the container's mount namespace (after droid-hal-init replaces them with empty tmpfs).
+set -eu
+
+PROFILE="${1:-/home/.hybrisdroid/profiles/luigi.conf}"
+[ -f "$PROFILE" ] || { echo "Missing profile: $PROFILE" >&2; exit 1; }
+. "$PROFILE"
+
+LXC_BASE="$CONTAINER_ROOT/lxc"
+SCRIPT_DIR="$(dirname "$0")"
+
+if ! lxc-info -P "$LXC_BASE" -n hybrisdroid -s >/dev/null 2>&1; then
+    "$SCRIPT_DIR/hybrisdroid-setup" "$PROFILE"
+fi
+
+STATE="$(lxc-info -P "$LXC_BASE" -n hybrisdroid -sH 2>/dev/null || echo STOPPED)"
+if [ "$STATE" != "RUNNING" ]; then
+    lxc-start -P "$LXC_BASE" -n hybrisdroid -d -- /sbin/droid-hal-init second_stage
+fi
+
+# Wait briefly for init to finish mounting its empty /apex and /linkerconfig tmpfs
+i=0
+while [ "$i" -lt 20 ]; do
+    PID="$(lxc-info -P "$LXC_BASE" -n hybrisdroid -pH 2>/dev/null || echo 0)"
+    if [ "$PID" -gt 0 ] && [ -e "/proc/$PID/ns/mnt" ]; then
+        if grep -q " /apex " "/proc/$PID/mountinfo" 2>/dev/null && \
+           grep -q " /linkerconfig " "/proc/$PID/mountinfo" 2>/dev/null; then
+            break
+        fi
+    fi
+    sleep 0.1
+    i=$((i + 1))
+done
+
+PID="$(lxc-info -P "$LXC_BASE" -n hybrisdroid -pH)"
+[ "$PID" -gt 0 ] || { echo "Failed to get hybrisdroid PID" >&2; exit 1; }
+
+# Bind-mount host read-only APEXes & linkerconfig strictly inside the container namespace.
+PID="$PID" python3 - <<'PY'
+import ctypes, os
+libc = ctypes.CDLL("libc.so.6", use_errno=True)
+MS_BIND = 4096
+MS_REC = 16384
+MS_SLAVE = 524288
+CLONE_NEWNS = 0x00020000
+fd = os.open("/proc/" + os.environ["PID"] + "/ns/mnt", os.O_RDONLY)
+if libc.setns(fd, CLONE_NEWNS) != 0:
+    raise SystemExit(f"setns failed: errno={ctypes.get_errno()}")
+os.close(fd)
+for src, dst in [(b"/mnt/host_apex", b"/apex"), (b"/mnt/host_linkerconfig", b"/linkerconfig")]:
+    if libc.mount(src, dst, None, MS_BIND | MS_REC, None) != 0:
+        raise SystemExit(f"mount {src!r}->{dst!r} failed: errno={ctypes.get_errno()}")
+    libc.mount(None, dst, None, MS_SLAVE | MS_REC, None)
+PY
+
+# Wait for /system/bin/sh to become executable via the restored linker64
+i=0
+while [ "$i" -lt 20 ]; do
+    if lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/true >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.2
+    i=$((i + 1))
+done
+
+# Ensure core binder managers are running and marked ready
+for svc in logd servicemanager hwservicemanager vndservicemanager; do
+    if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop "init.svc.$svc" 2>/dev/null || true)" != "running" ]; then
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop ctl.start "$svc"
+    fi
+done
+
+lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop servicemanager.ready true
+lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop hwservicemanager.ready true
+
+echo "hybrisdroid-start: RUNNING (pid=$PID)"

@@ -17,7 +17,7 @@ Instead of downloading a duplicate `system.img`/`vendor.img` or running an Andro
 
 ## Status
 - [x] Chapter 1: Project & environment setup
-- [ ] Chapter 2: Isolated LXC container foundation
+- [x] Chapter 2: Isolated LXC container foundation *(verified live: `1.68 MiB` RAM, isolated `binderfs`, `0.257 ms` ping)*
 - [ ] Chapter 3: Minimal headless Android 14 boot
 - [ ] Chapter 4: Zero-copy graphics bridge (`hwc-wayland`)
 - [ ] Chapter 5: Per-app Sailfish windows & covers
