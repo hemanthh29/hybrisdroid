@@ -26,9 +26,16 @@ mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
 : > "$OVL_DIR/coldboot_done"
 mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system" "$DATA_DIR/system_ce/0" \
          "$DATA_DIR/system_de/0" "$DATA_DIR/user/0" "$DATA_DIR/user_de/0" \
-         "$DATA_DIR/misc/zoneinfo" "$DATA_DIR/misc/profiles/cur" \
-         "$DATA_DIR/misc/profiles/ref" "$DATA_DIR/app" "$DATA_DIR/local/tmp" \
-         "$DATA_DIR/cache" "$DATA_DIR/tombstones" "$DATA_DIR/anr" "$DATA_DIR/property"
+         "$DATA_DIR/misc/zoneinfo" "$DATA_DIR/misc/profiles/cur/0" \
+         "$DATA_DIR/misc/profiles/ref" "$DATA_DIR/misc/apexdata/com.android.art" \
+         "$DATA_DIR/misc/user/0" "$DATA_DIR/misc/installd" \
+         "$DATA_DIR/misc_ce/0" "$DATA_DIR/misc_de/0" \
+         "$DATA_DIR/app" "$DATA_DIR/local/tmp" "$DATA_DIR/media/0" \
+         "$DATA_DIR/anr" "$DATA_DIR/tombstones" "$DATA_DIR/property" \
+         "$DATA_DIR/cache" "$DATA_DIR/resource-cache" \
+         "$DATA_DIR/apex/sessions" "$DATA_DIR/apex/active" \
+         "$DATA_DIR/apex/backup" "$DATA_DIR/apex/hashtree" \
+         "$DATA_DIR/apex/ota_reserved" "$DATA_DIR/apex/decompressed"
 # Standard Android root symlinks into /system
 ln -sfn system/bin "$ROOTFS/bin"
 ln -sfn system/etc "$ROOTFS/etc"

@@ -69,6 +69,38 @@ service vndservicemanager /vendor/bin/vndservicemanager /dev/vndbinder
     user root
     group root system readproc
 
+service apexd /system/bin/apexd
+    interface aidl apexservice
+    class core
+    user root
+    group system
+    oneshot
+    disabled
+
+service memtrack /vendor/bin/hw/vendor.qti.hardware.memtrack-service
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
+service installd /system/bin/installd
+    setenv ANDROID_ROOT /system
+    setenv ANDROID_ASSETS /system/app
+    setenv ANDROID_DATA /data
+    setenv ANDROID_CACHE /cache
+    setenv ANDROID_STORAGE /storage
+    setenv ANDROID_ART_ROOT /apex/com.android.art
+    setenv ANDROID_I18N_ROOT /apex/com.android.i18n
+    setenv ANDROID_TZDATA_ROOT /apex/com.android.tzdata
+    setenv ANDROID_RUNTIME_ROOT /apex/com.android.runtime
+    setenv EXTERNAL_STORAGE /sdcard
+    setenv ASEC_MOUNTPOINT /mnt/asec
+    setenv PATH /apex/com.android.runtime/bin:/apex/com.android.art/bin:/system/bin:/system/xbin:/system_ext/bin:/vendor/bin
+    class main
+    user root
+    disabled
+
 service zygote /data/local/tmp/hybrisdroid-zygote-exec
     setenv PATH /apex/com.android.runtime/bin:/apex/com.android.art/bin:/system/bin:/system/xbin:/system_ext/bin:/vendor/bin
     setenv ANDROID_ROOT /system
