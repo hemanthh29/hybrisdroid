@@ -15,12 +15,20 @@ echo "[hybrisdroid-init] Binder nodes:"
 ls -l /dev/binder /dev/hwbinder /dev/vndbinder
 
 # 1. Start core binder service managers on isolated puddlejumper nodes
-/system/bin/servicemanager >/tmp/servicemanager.log 2>&1 &
-SM_PID=$!
+SELINUX_STUB=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+if [ -f "$SELINUX_STUB" ]; then
+    LD_PRELOAD="$SELINUX_STUB" /system/bin/servicemanager >/tmp/servicemanager.log 2>&1 &
+    SM_PID=$!
+    LD_PRELOAD="$SELINUX_STUB" /vendor/bin/vndservicemanager /dev/vndbinder >/tmp/vndservicemanager.log 2>&1 &
+    VNDSM_PID=$!
+else
+    /system/bin/servicemanager >/tmp/servicemanager.log 2>&1 &
+    SM_PID=$!
+    /vendor/bin/vndservicemanager /dev/vndbinder >/tmp/vndservicemanager.log 2>&1 &
+    VNDSM_PID=$!
+fi
 /system_ext/bin/hwservicemanager >/tmp/hwservicemanager.log 2>&1 &
 HWSM_PID=$!
-/vendor/bin/vndservicemanager /dev/vndbinder >/tmp/vndservicemanager.log 2>&1 &
-VNDSM_PID=$!
 
 # 2. Optional lightweight logd
 if [ -x /system/bin/logd ]; then
