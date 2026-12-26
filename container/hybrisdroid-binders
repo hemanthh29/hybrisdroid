@@ -1,0 +1,37 @@
+#!/bin/sh
+# Allocate isolated binderfs device nodes for HybrisDroid so the container
+# never collides with Sailfish's host droid-hal (/dev/binder, hwbinder, vndbinder).
+set -eu
+
+BINDER_DEV="${BINDER_DEV:-puddlejumper}"
+VNDBINDER_DEV="${VNDBINDER_DEV:-vndpuddlejumper}"
+HWBINDER_DEV="${HWBINDER_DEV:-hwpuddlejumper}"
+
+if [ ! -e /dev/binderfs/binder-control ]; then
+    echo "hybrisdroid-binders: /dev/binderfs/binder-control not found" >&2
+    exit 1
+fi
+
+python3 - "$BINDER_DEV" "$VNDBINDER_DEV" "$HWBINDER_DEV" <<'PY'
+import fcntl, os, struct, sys
+
+BINDER_CTL_ADD = 0xC1086201
+names = sys.argv[1:]
+
+fd = os.open("/dev/binderfs/binder-control", os.O_RDONLY)
+try:
+    for name in names:
+        node_path = f"/dev/binderfs/{name}"
+        if not os.path.exists(node_path):
+            buf = bytearray(struct.pack("<256sII", name.encode("ascii"), 0, 0))
+            fcntl.ioctl(fd, BINDER_CTL_ADD, buf)
+        os.chmod(node_path, 0o666)
+finally:
+    os.close(fd)
+
+for name in names:
+    src = f"/dev/binderfs/{name}"
+    dst = f"/dev/{name}"
+    if os.path.exists(src):
+        print(f"hybrisdroid-binders: ready {src}")
+PY
