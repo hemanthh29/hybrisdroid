@@ -18,6 +18,7 @@ mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/data" "$ROOTFS/syst
          "$ROOTFS/tmp" "$ROOTFS/run/xdg" "$ROOTFS/mnt" "$ROOTFS/storage" \
          "$ROOTFS/dev/pts" "$ROOTFS/dev/socket" "$ROOTFS/dev/__properties__" \
          "$ROOTFS/sys/fs/cgroup" "$ROOTFS/usr/libexec/droid-hybris/system/lib64" \
+         "$ROOTFS/usr/libexec/droid-hybris/system/etc/init/hw" \
          "$ROOTFS/sbin" "$ROOTFS/second_stage_resources"
 mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
          "$OVL_DIR/system_upper" "$OVL_DIR/system_work"
@@ -70,7 +71,7 @@ lxc.mount.entry = /sbin/droid-hal-init sbin/droid-hal-init none bind,ro,create=f
 lxc.mount.entry = $OVL_DIR/coldboot_done dev/.coldboot_done none bind,ro,create=file 0 0
 # Mask all non-essential init directories so container never starts host vendor HALs
 lxc.mount.entry = $OVL_DIR/empty_sys_init system/etc/init none bind,ro,create=dir,optional 0 0
-lxc.mount.entry = $OVL_DIR/init_hw system/etc/init/hw none bind,ro,create=dir,optional 0 0
+lxc.mount.entry = $OVL_DIR/init_hw usr/libexec/droid-hybris/system/etc/init/hw none bind,ro,create=dir,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_init system_ext/etc/init none bind,ro,create=dir,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_init product/etc/init none bind,ro,create=dir,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_init vendor/etc/init none bind,ro,create=dir,optional 0 0
