@@ -1,0 +1,79 @@
+# HybrisDroid minimal headless Android 14 init.rc (Chapter 3b)
+# Starts ONLY the core framework services needed for apps — zero RIL, BT, NFC,
+# Launcher, SystemUI, bootanimation, or host-owned vendor HALs.
+
+on early-init
+    write /proc/sys/kernel/sysrq 0
+    start logd
+
+on init
+    export PATH /system/bin:/system/xbin:/system_ext/bin:/vendor/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin
+    export ANDROID_ROOT /system
+    export ANDROID_DATA /data
+    export ANDROID_STORAGE /storage
+    export ANDROID_ART_ROOT /apex/com.android.art
+    export ANDROID_I18N_ROOT /apex/com.android.i18n
+    export ANDROID_TZDATA_ROOT /apex/com.android.tzdata
+    export ANDROID_RUNTIME_ROOT /apex/com.android.runtime
+    export BOOTCLASSPATH /apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/apex/com.android.i18n/javalib/core-icu4j.jar
+    mkdir /dev/socket 0755 root system
+    mkdir /dev/binderfs 0755 root root
+    start servicemanager
+    start hwservicemanager
+    start vndservicemanager
+    setprop servicemanager.ready true
+    setprop hwservicemanager.ready true
+
+on post-fs-data
+    mkdir /data/local 0751 root root
+    mkdir /data/local/tmp 0771 shell shell
+    mkdir /data/dalvik-cache 0771 root root
+    mkdir /data/dalvik-cache/arm64 0771 root root
+    mkdir /data/system 0775 system system
+    mkdir /data/system_ce 0770 system system
+    mkdir /data/system_de 0770 system system
+    mkdir /data/user 0711 system system
+    mkdir /data/user_de 0711 system system
+    mkdir /data/misc 01771 system misc
+    mkdir /data/app 0771 system system
+    mkdir /data/property 0700 root root
+    setprop ro.build.version.release 14
+    setprop debug.sf.nobootanimation 1
+    setprop ro.config.headless true
+
+on boot
+    class_start core
+    class_start main
+
+service logd /system/bin/logd
+    class core
+    socket logd stream 0666 logd logd
+    socket logdr seqpacket 0666 logd logd
+    socket logdw dgram+passcred 0222 logd logd
+    group root system readproc
+
+service servicemanager /system/bin/servicemanager
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group root system readproc
+
+service hwservicemanager /system_ext/bin/hwservicemanager
+    class core
+    user root
+    group root system readproc
+
+service vndservicemanager /vendor/bin/vndservicemanager /dev/vndbinder
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group root system readproc
+
+service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote stream 660 root system
+    socket usap_pool_primary stream 660 root system
+    disabled

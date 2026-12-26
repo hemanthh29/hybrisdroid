@@ -14,6 +14,8 @@ OVL_DIR="$CONTAINER_OVERLAY"
 mkdir -p "$ROOTFS" "$LXC_DIR" "$DATA_DIR" "$OVL_DIR"
 mkdir -p "$ROOTFS"/{dev,proc,sys,data,system,system_ext,product,vendor,odm,apex,linkerconfig,tmp,run/xdg,mnt,storage}
 mkdir -p "$ROOTFS/usr/libexec/droid-hybris/system/lib64"
+mkdir -p "$ROOTFS/sbin"
+mkdir -p "$OVL_DIR/init_hw"
 mkdir -p "$ROOTFS/dev/pts" "$ROOTFS/dev/socket" "$ROOTFS/dev/__properties__" "$ROOTFS/sys/fs/cgroup"
 mkdir -p "$DATA_DIR"/{dalvik-cache/arm64,system,system_ce/0,system_de/0,user/0,user_de/0,misc/zoneinfo,misc/profiles/cur,misc/profiles/ref,app,local/tmp,cache,tombstones,anr,property}
 mkdir -p "$OVL_DIR"/{system_upper,system_work}
@@ -56,6 +58,8 @@ lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
 lxc.mount.entry = /apex apex none rbind,ro,create=dir 0 0
 lxc.mount.entry = /linkerconfig linkerconfig none rbind,ro,create=dir 0 0
 lxc.mount.entry = /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so none bind,ro,create=file,optional 0 0
+lxc.mount.entry = /sbin/droid-hal-init sbin/droid-hal-init none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/init_hw system/etc/init/hw none bind,ro,create=dir,optional 0 0
 
 # Writable container /data on Sailfish /home LVM
 lxc.mount.entry = $DATA_DIR data none bind,rw,create=dir 0 0
