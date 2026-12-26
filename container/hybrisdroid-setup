@@ -21,6 +21,7 @@ mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/data" "$ROOTFS/syst
          "$ROOTFS/sbin" "$ROOTFS/second_stage_resources"
 mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
          "$OVL_DIR/system_upper" "$OVL_DIR/system_work"
+: > "$OVL_DIR/coldboot_done"
 mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system" "$DATA_DIR/system_ce/0" \
          "$DATA_DIR/system_de/0" "$DATA_DIR/user/0" "$DATA_DIR/user_de/0" \
          "$DATA_DIR/misc/zoneinfo" "$DATA_DIR/misc/profiles/cur" \
@@ -43,8 +44,8 @@ lxc.init.cmd = /bin/sh
 # Keep container isolated from host PID, IPC, UTS, and network
 lxc.namespace.keep =
 
-# Minimal pseudo-filesystems
-lxc.mount.auto = proc:mixed sys:ro cgroup:ro
+# Minimal pseudo-filesystems (proc:rw needed by init SetKptrRestrict)
+lxc.mount.auto = proc:rw sys:ro cgroup:ro
 lxc.pty.max = 1024
 
 # Isolated networking via hybrisdroid0 bridge
@@ -66,6 +67,7 @@ lxc.mount.entry = /apex apex none rbind,ro,create=dir 0 0
 lxc.mount.entry = /linkerconfig linkerconfig none rbind,ro,create=dir 0 0
 lxc.mount.entry = /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /sbin/droid-hal-init sbin/droid-hal-init none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/coldboot_done dev/.coldboot_done none bind,ro,create=file 0 0
 # Mask all non-essential init directories so container never starts host vendor HALs
 lxc.mount.entry = $OVL_DIR/empty_sys_init system/etc/init none bind,ro,create=dir,optional 0 0
 lxc.mount.entry = $OVL_DIR/init_hw system/etc/init/hw none bind,ro,create=dir,optional 0 0
