@@ -12,13 +12,20 @@ DATA_DIR="$CONTAINER_DATA"
 OVL_DIR="$CONTAINER_OVERLAY"
 
 mkdir -p "$ROOTFS" "$LXC_DIR" "$DATA_DIR" "$OVL_DIR"
-mkdir -p "$ROOTFS"/{dev,proc,sys,data,system,system_ext,product,vendor,odm,apex,bootstrap-apex,linkerconfig,tmp,run/xdg,mnt,storage}
-mkdir -p "$ROOTFS/usr/libexec/droid-hybris/system/lib64"
-mkdir -p "$ROOTFS/sbin"
-mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw"
-mkdir -p "$ROOTFS/dev/pts" "$ROOTFS/dev/socket" "$ROOTFS/dev/__properties__" "$ROOTFS/sys/fs/cgroup"
-mkdir -p "$DATA_DIR"/{dalvik-cache/arm64,system,system_ce/0,system_de/0,user/0,user_de/0,misc/zoneinfo,misc/profiles/cur,misc/profiles/ref,app,local/tmp,cache,tombstones,anr,property}
-mkdir -p "$OVL_DIR"/{system_upper,system_work}
+mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/data" "$ROOTFS/system" \
+         "$ROOTFS/system_ext" "$ROOTFS/product" "$ROOTFS/vendor" "$ROOTFS/odm" \
+         "$ROOTFS/apex" "$ROOTFS/bootstrap-apex" "$ROOTFS/linkerconfig" \
+         "$ROOTFS/tmp" "$ROOTFS/run/xdg" "$ROOTFS/mnt" "$ROOTFS/storage" \
+         "$ROOTFS/dev/pts" "$ROOTFS/dev/socket" "$ROOTFS/dev/__properties__" \
+         "$ROOTFS/sys/fs/cgroup" "$ROOTFS/usr/libexec/droid-hybris/system/lib64" \
+         "$ROOTFS/sbin" "$ROOTFS/second_stage_resources"
+mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
+         "$OVL_DIR/system_upper" "$OVL_DIR/system_work"
+mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system" "$DATA_DIR/system_ce/0" \
+         "$DATA_DIR/system_de/0" "$DATA_DIR/user/0" "$DATA_DIR/user_de/0" \
+         "$DATA_DIR/misc/zoneinfo" "$DATA_DIR/misc/profiles/cur" \
+         "$DATA_DIR/misc/profiles/ref" "$DATA_DIR/app" "$DATA_DIR/local/tmp" \
+         "$DATA_DIR/cache" "$DATA_DIR/tombstones" "$DATA_DIR/anr" "$DATA_DIR/property"
 # Standard Android root symlinks into /system
 ln -sfn system/bin "$ROOTFS/bin"
 ln -sfn system/etc "$ROOTFS/etc"
