@@ -101,6 +101,20 @@ service installd /system/bin/installd
     user root
     disabled
 
+service suspend /system/bin/hw/android.system.suspend-service
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
+service power /vendor/bin/hw/android.hardware.power-service.lineage-libperfmgr
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
 service zygote /data/local/tmp/hybrisdroid-zygote-exec
     setenv PATH /apex/com.android.runtime/bin:/apex/com.android.art/bin:/system/bin:/system/xbin:/system_ext/bin:/vendor/bin
     setenv ANDROID_ROOT /system

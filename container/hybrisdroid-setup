@@ -24,7 +24,11 @@ mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/data" "$ROOTFS/syst
 mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
          "$OVL_DIR/system_upper" "$OVL_DIR/system_work"
 : > "$OVL_DIR/coldboot_done"
-mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system" "$DATA_DIR/system_ce/0" \
+# Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
+if [ -f /vendor/build.prop ]; then
+    sed 's/^ro\.zygote=.*/ro.zygote=zygote64/' /vendor/build.prop > "$OVL_DIR/vendor_build.prop"
+fi
+mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system/battery-history" "$DATA_DIR/system_ce/0" \
          "$DATA_DIR/system_de/0" "$DATA_DIR/user/0" "$DATA_DIR/user_de/0" \
          "$DATA_DIR/misc/zoneinfo" "$DATA_DIR/misc/profiles/cur/0" \
          "$DATA_DIR/misc/profiles/ref" "$DATA_DIR/misc/apexdata/com.android.art" \
@@ -71,6 +75,7 @@ lxc.mount.entry = /system system none bind,ro,create=dir 0 0
 lxc.mount.entry = /system_ext system_ext none bind,ro,create=dir 0 0
 lxc.mount.entry = /product product none bind,ro,create=dir 0 0
 lxc.mount.entry = /vendor vendor none bind,ro,create=dir 0 0
+lxc.mount.entry = $OVL_DIR/vendor_build.prop vendor/build.prop none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
 lxc.mount.entry = /apex mnt/host_apex none rbind,ro,rslave,create=dir 0 0
 lxc.mount.entry = /linkerconfig mnt/host_linkerconfig none rbind,ro,rslave,create=dir 0 0
