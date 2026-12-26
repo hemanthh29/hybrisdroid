@@ -12,8 +12,9 @@ DATA_DIR="$CONTAINER_DATA"
 OVL_DIR="$CONTAINER_OVERLAY"
 
 mkdir -p "$ROOTFS" "$LXC_DIR" "$DATA_DIR" "$OVL_DIR"
-mkdir -p "$ROOTFS"/{dev,proc,sys,data,system,system_ext,product,vendor,odm,apex,tmp,run/xdg,mnt,storage}
+mkdir -p "$ROOTFS"/{dev,proc,sys,data,system,system_ext,product,vendor,odm,apex,linkerconfig,tmp,run/xdg,mnt,storage}
 mkdir -p "$ROOTFS/dev/pts" "$ROOTFS/dev/socket" "$ROOTFS/dev/__properties__" "$ROOTFS/sys/fs/cgroup"
+mkdir -p "$DATA_DIR"/{dalvik-cache/arm64,system,system_ce/0,system_de/0,user/0,user_de/0,misc/zoneinfo,misc/profiles/cur,misc/profiles/ref,app,local/tmp,cache,tombstones,anr,property}
 mkdir -p "$OVL_DIR"/{system_upper,system_work}
 # Standard Android root symlinks into /system
 ln -sfn system/bin "$ROOTFS/bin"
@@ -52,6 +53,7 @@ lxc.mount.entry = /product product none bind,ro,create=dir 0 0
 lxc.mount.entry = /vendor vendor none bind,ro,create=dir 0 0
 lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
 lxc.mount.entry = /apex apex none rbind,ro,create=dir 0 0
+lxc.mount.entry = /linkerconfig linkerconfig none rbind,ro,create=dir 0 0
 
 # Writable container /data on Sailfish /home LVM
 lxc.mount.entry = $DATA_DIR data none bind,rw,create=dir 0 0
