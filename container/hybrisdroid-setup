@@ -41,6 +41,7 @@ if [ -f /odm/etc/build.prop ]; then
     sed -e 's/^ro\.odm\.product\.cpu\.abilist32=.*/ro.odm.product.cpu.abilist32=/' /odm/etc/build.prop > "$OVL_DIR/odm_build.prop"
 fi
 mkdir -p "$ROOTFS/mnt/expand" "$ROOTFS/mnt/user/0" \
+         "$ROOTFS/mnt/installer/0" "$ROOTFS/mnt/androidwritable/0" \
          "$ROOTFS/mnt/runtime/default" "$ROOTFS/mnt/runtime/read" \
          "$ROOTFS/mnt/runtime/write" "$ROOTFS/mnt/runtime/full" \
          "$ROOTFS/mnt/pass_through/0" "$ROOTFS/storage/emulated/0" \
