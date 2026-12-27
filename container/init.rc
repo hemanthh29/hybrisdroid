@@ -123,6 +123,20 @@ service hybrisdroid_health /vendor/bin/hw/android.hardware.health-service.qti
     group system
     disabled
 
+service hybrisdroid_vibrator /vendor/bin/hw/vendor.qti.hardware.vibrator.service
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
+service lmkd /system/bin/lmkd
+    class core
+    user root
+    group root system readproc
+    socket lmkd seqpacket+passcred 0660 system system
+    disabled
+
 service hybrisdroid_allocator /vendor/bin/hw/vendor.qti.hardware.display.allocator-service
     setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     class core
