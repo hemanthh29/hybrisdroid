@@ -70,7 +70,7 @@ service vndservicemanager /vendor/bin/vndservicemanager /dev/vndbinder
     group root system readproc
 
 service apexd /system/bin/apexd
-    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    setenv LD_PRELOAD /data/local/tmp/libhybrisdroid_selinux.so:/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     interface aidl apexservice
     class core
     user root

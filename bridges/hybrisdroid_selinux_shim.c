@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 
@@ -50,4 +51,30 @@ ssize_t lgetxattr(const char* path, const char* name, void* value, size_t size) 
     }
 
     return real_lgetxattr ? real_lgetxattr(path, name, value, size) : -1;
+}
+
+int selinux_android_restorecon(const char* file, unsigned int flags) {
+    (void)file;
+    (void)flags;
+    return 0;
+}
+
+int selinux_android_restorecon_pkgdir(const char* pkgdir, const char* seinfo,
+                                      unsigned int uid, unsigned int flags) {
+    (void)pkgdir;
+    (void)seinfo;
+    (void)uid;
+    (void)flags;
+    return 0;
+}
+
+int getfilecon(const char* path, char** con) {
+    (void)path;
+    if (!con) return -1;
+    *con = strdup("u:object_r:staging_data_file:s0");
+    return *con ? (int)strlen(*con) + 1 : -1;
+}
+
+int lgetfilecon(const char* path, char** con) {
+    return getfilecon(path, con);
 }
