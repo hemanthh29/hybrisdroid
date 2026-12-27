@@ -99,6 +99,7 @@ lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardwa
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.cdma.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.gsm.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.ims.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.fingerprint.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
 lxc.mount.entry = /apex mnt/host_apex none rbind,ro,rslave,create=dir 0 0
 lxc.mount.entry = /linkerconfig mnt/host_linkerconfig none rbind,ro,rslave,create=dir 0 0
