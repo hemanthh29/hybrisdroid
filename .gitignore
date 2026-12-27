@@ -1,0 +1,7 @@
+# Cloned third-party reference repo
+hwc-wayland/upstream-waydroid/
+
+# Local scratch / editor files
+*.o
+*.tmp
+*~
