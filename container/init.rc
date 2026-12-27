@@ -171,6 +171,20 @@ service hybrisdroid_thermal /vendor/bin/hw/android.hardware.thermal@2.0-service.
     group system
     disabled
 
+service hybrisdroid_gatekeeper /data/local/tmp/hybrisdroid-gatekeeper
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
+service hybrisdroid_lineage_health /vendor/bin/hw/vendor.lineage.health-service.default
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
 service audioserver /system/bin/audioserver
     setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     class core
