@@ -52,6 +52,12 @@ for src, dst in [(b"/mnt/host_apex", b"/apex"), (b"/mnt/host_linkerconfig", b"/l
     if libc.mount(src, dst, None, MS_BIND | MS_REC, None) != 0:
         raise SystemExit(f"mount {src!r}->{dst!r} failed: errno={ctypes.get_errno()}")
     libc.mount(None, dst, None, MS_SLAVE | MS_REC, None)
+# Mount cgroup2 inside the container so netd finds its cgroup v2 root
+if libc.mount(b"none", b"/sys/fs/cgroup", b"cgroup2", 0, None) != 0:
+    print(f"hybrisdroid-start: cgroup2 mount warning errno={ctypes.get_errno()}")
+# Mount bpffs inside the container for Android 14 netbpfload / ClatCoordinator
+if libc.mount(b"none", b"/sys/fs/bpf", b"bpf", 0, None) != 0:
+    print(f"hybrisdroid-start: bpf mount warning errno={ctypes.get_errno()}")
 PY
 
 # Wait for /system/bin/sh to become executable via the restored linker64
@@ -64,6 +70,20 @@ while [ "$i" -lt 20 ]; do
     i=$((i + 1))
 done
 
+# Ensure /dev/cgroup_info/cgroup.rc exists (64-byte Android cgroup v2 header)
+if [ -f "$CONTAINER_OVERLAY/cgroup_info/cgroup.rc" ]; then
+    mkdir -p "/proc/$PID/root/dev/cgroup_info"
+    cp "$CONTAINER_OVERLAY/cgroup_info/cgroup.rc" "/proc/$PID/root/dev/cgroup_info/cgroup.rc"
+    chmod 644 "/proc/$PID/root/dev/cgroup_info/cgroup.rc"
+fi
+
+# Populate Android 14 BPF maps inside container using host init_net (for bpf_jit_enable)
+if [ ! -e "/proc/$PID/root/sys/fs/bpf/net_shared/map_clatd_clat_ingress6_map" ] && \
+   [ -x "/proc/$PID/root/apex/com.android.tethering/bin/netbpfload" ]; then
+    lxc-attach -P "$LXC_BASE" -n hybrisdroid -s "MOUNT|PID|UTSNAME|IPC" -- \
+        /system/bin/sh -c "ulimit -l unlimited && /apex/com.android.tethering/bin/netbpfload" >/dev/null 2>&1 || true
+fi
+
 # Ensure core binder managers are running and marked ready
 for svc in logd servicemanager hwservicemanager vndservicemanager; do
     if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop "init.svc.$svc" 2>/dev/null || true)" != "running" ]; then
@@ -75,7 +95,7 @@ lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop servicemanager.r
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop hwservicemanager.ready true
 
 # Start minimal Android 14 runtime helpers needed by system_server
-for svc in apexd memtrack installd suspend power hybrisdroid_health hybrisdroid_vibrator hybrisdroid_sensors hybrisdroid_vold lmkd hybrisdroid_allocator hybrisdroid_composer surfaceflinger; do
+for svc in apexd memtrack installd suspend power hybrisdroid_health hybrisdroid_vibrator hybrisdroid_sensors hybrisdroid_vold netd lmkd hybrisdroid_allocator hybrisdroid_composer surfaceflinger; do
     if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop "init.svc.$svc" 2>/dev/null || true)" != "running" ]; then
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop ctl.start "$svc"
     fi

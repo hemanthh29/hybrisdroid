@@ -43,6 +43,7 @@ for apex in /apex/*; do
     done
 done
 : > "$OVL_DIR/coldboot_done"
+printf '<permissions/>\n' > "$OVL_DIR/empty_perms.xml"
 # Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
 if [ -f /vendor/build.prop ]; then
     sed 's/^ro\.zygote=.*/ro.zygote=zygote64/' /vendor/build.prop > "$OVL_DIR/vendor_build.prop"
@@ -51,6 +52,7 @@ mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system/battery-history" "$DAT
          "$DATA_DIR/system_de/0" "$DATA_DIR/user/0" "$DATA_DIR/user_de/0" \
          "$DATA_DIR/misc/zoneinfo" "$DATA_DIR/misc/profiles/cur/0" \
          "$DATA_DIR/misc/profiles/ref" "$DATA_DIR/misc/apexdata/com.android.art" \
+         "$DATA_DIR/misc/apexdata/com.android.tethering/netstats" \
          "$DATA_DIR/misc/user/0" "$DATA_DIR/misc/installd" \
          "$DATA_DIR/misc_ce/0" "$DATA_DIR/misc_de/0" \
          "$DATA_DIR/app" "$DATA_DIR/local/tmp" "$DATA_DIR/media/0" \
@@ -61,7 +63,8 @@ mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system/battery-history" "$DAT
          "$DATA_DIR/apex/ota_reserved" "$DATA_DIR/apex/decompressed" \
          "$DATA_DIR/rollback" "$DATA_DIR/rollback-history" "$DATA_DIR/rollback-observer"
 chown -R 1000:1000 "$DATA_DIR/system" "$DATA_DIR/system_ce" "$DATA_DIR/system_de" "$DATA_DIR/anr" \
-                   "$DATA_DIR/rollback" "$DATA_DIR/rollback-history" "$DATA_DIR/rollback-observer"
+                   "$DATA_DIR/rollback" "$DATA_DIR/rollback-history" "$DATA_DIR/rollback-observer" \
+                   "$DATA_DIR/misc/apexdata/com.android.tethering"
 chmod 0775 "$DATA_DIR/system" "$DATA_DIR/anr"
 # Standard Android root symlinks into /system
 ln -sfn system/bin "$ROOTFS/bin"
@@ -101,6 +104,17 @@ lxc.mount.entry = /system_ext system_ext none bind,ro,create=dir 0 0
 lxc.mount.entry = /product product none bind,ro,create=dir 0 0
 lxc.mount.entry = /vendor vendor none bind,ro,create=dir 0 0
 lxc.mount.entry = $OVL_DIR/vendor_build.prop vendor/build.prop none bind,ro,create=file,optional 0 0
+# Mask host-owned radio features (Wi-Fi/BT/Telephony) so SystemServer skips unneeded services
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.aware.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.direct.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.passpoint.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.rtt.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.bluetooth.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.bluetooth_le.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.cdma.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.gsm.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.ims.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
 lxc.mount.entry = /apex mnt/host_apex none rbind,ro,rslave,create=dir 0 0
 lxc.mount.entry = /linkerconfig mnt/host_linkerconfig none rbind,ro,rslave,create=dir 0 0

@@ -144,6 +144,13 @@ service hybrisdroid_vold /data/local/tmp/hybrisdroid-vold
     group root system reserved_disk
     disabled
 
+service netd /data/local/tmp/hybrisdroid-netd
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class main
+    user root
+    group root net_admin
+    disabled
+
 service lmkd /system/bin/lmkd
     class core
     user root
@@ -173,6 +180,7 @@ service surfaceflinger /system/bin/surfaceflinger
     disabled
 
 service zygote /data/local/tmp/hybrisdroid-zygote-exec
+    setenv LD_PRELOAD /data/local/tmp/libhybrisdroid_selinux.so
     setenv PATH /apex/com.android.runtime/bin:/apex/com.android.art/bin:/system/bin:/system/xbin:/system_ext/bin:/vendor/bin
     setenv ANDROID_ROOT /system
     setenv ANDROID_ASSETS /system/app
