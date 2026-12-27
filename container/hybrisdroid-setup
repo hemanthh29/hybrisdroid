@@ -58,8 +58,10 @@ mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system/battery-history" "$DAT
          "$DATA_DIR/cache" "$DATA_DIR/resource-cache" \
          "$DATA_DIR/apex/sessions" "$DATA_DIR/apex/active" \
          "$DATA_DIR/apex/backup" "$DATA_DIR/apex/hashtree" \
-         "$DATA_DIR/apex/ota_reserved" "$DATA_DIR/apex/decompressed"
-chown -R 1000:1000 "$DATA_DIR/system" "$DATA_DIR/system_ce" "$DATA_DIR/system_de" "$DATA_DIR/anr"
+         "$DATA_DIR/apex/ota_reserved" "$DATA_DIR/apex/decompressed" \
+         "$DATA_DIR/rollback" "$DATA_DIR/rollback-history" "$DATA_DIR/rollback-observer"
+chown -R 1000:1000 "$DATA_DIR/system" "$DATA_DIR/system_ce" "$DATA_DIR/system_de" "$DATA_DIR/anr" \
+                   "$DATA_DIR/rollback" "$DATA_DIR/rollback-history" "$DATA_DIR/rollback-observer"
 chmod 0775 "$DATA_DIR/system" "$DATA_DIR/anr"
 # Standard Android root symlinks into /system
 ln -sfn system/bin "$ROOTFS/bin"
