@@ -4,6 +4,8 @@
 
 on early-init
     write /proc/sys/kernel/sysrq 0
+    setprop ro.logd.kernel false
+    setprop ro.logd.auditd false
     start logd
 
 on init

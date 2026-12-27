@@ -173,6 +173,8 @@ lxc.mount.entry = /dev/null dev/null none bind,create=file 0 0
 lxc.mount.entry = /dev/zero dev/zero none bind,create=file 0 0
 lxc.mount.entry = /dev/random dev/random none bind,create=file 0 0
 lxc.mount.entry = /dev/urandom dev/urandom none bind,create=file 0 0
+# Mask /dev/kmsg with /dev/null so logd starts cleanly (no SIGABRT loop) without leaking host kernel logs
+lxc.mount.entry = /dev/null dev/kmsg none bind,create=file 0 0
 
 # Host Sailfish Wayland (Lipstick) & PulseAudio sockets
 lxc.mount.entry = $HOST_WAYLAND_SOCKET run/xdg/wayland-0 none bind,create=file,optional 0 0
