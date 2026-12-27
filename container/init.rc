@@ -130,6 +130,13 @@ service hybrisdroid_vibrator /vendor/bin/hw/vendor.qti.hardware.vibrator.service
     group system
     disabled
 
+service hybrisdroid_sensors /data/local/tmp/hybrisdroid-sensors
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
 service lmkd /system/bin/lmkd
     class core
     user root
