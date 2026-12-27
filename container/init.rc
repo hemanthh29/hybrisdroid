@@ -203,8 +203,8 @@ service hybrisdroid_keymaster /data/local/tmp/hybrisdroid-keymaster
 service hybrisdroid_keystore2 /system/bin/keystore2 /data/misc/keystore
     setenv LD_PRELOAD /data/local/tmp/libhybrisdroid_selinux.so
     class core
-    user root
-    group system keystore readproc
+    user keystore
+    group keystore readproc
     disabled
 
 service hybrisdroid_lineage_health /data/local/tmp/hybrisdroid-lineage-health

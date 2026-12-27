@@ -88,6 +88,8 @@ lxc.namespace.keep =
 # Minimal pseudo-filesystems (proc:rw needed by init SetKptrRestrict)
 lxc.mount.auto = proc:rw sys:ro cgroup:ro
 lxc.pty.max = 1024
+# Drop host-affecting Linux capabilities not needed inside the container
+lxc.cap.drop = sys_module mac_admin mac_override sys_boot sys_time sys_rawio sys_pacct mknod audit_control
 # Allow Android apps and UI threads to adjust nice priority (fixes setThreadPriority SecurityException)
 lxc.prlimit.nice = 40
 
@@ -171,7 +173,6 @@ lxc.mount.entry = /dev/null dev/null none bind,create=file 0 0
 lxc.mount.entry = /dev/zero dev/zero none bind,create=file 0 0
 lxc.mount.entry = /dev/random dev/random none bind,create=file 0 0
 lxc.mount.entry = /dev/urandom dev/urandom none bind,create=file 0 0
-lxc.mount.entry = /dev/kmsg dev/kmsg none bind,create=file,optional 0 0
 
 # Host Sailfish Wayland (Lipstick) & PulseAudio sockets
 lxc.mount.entry = $HOST_WAYLAND_SOCKET run/xdg/wayland-0 none bind,create=file,optional 0 0
