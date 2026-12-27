@@ -18,6 +18,20 @@ on init
     export BOOTCLASSPATH /apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/apex/com.android.i18n/javalib/core-icu4j.jar
     mkdir /dev/socket 0755 root system
     mkdir /dev/binderfs 0755 root root
+    mkdir /mnt/expand 0771 system system
+    mkdir /mnt/user 0755 root root
+    mkdir /mnt/user/0 0755 root root
+    mkdir /mnt/runtime 0700 root root
+    mkdir /mnt/runtime/default 0755 root root
+    mkdir /mnt/runtime/read 0755 root root
+    mkdir /mnt/runtime/write 0755 root root
+    mkdir /mnt/runtime/full 0755 root root
+    mkdir /mnt/pass_through 0700 root root
+    mkdir /mnt/pass_through/0 0710 root media_rw
+    mkdir /storage 0751 root root
+    mkdir /storage/emulated 0555 root root
+    mkdir /storage/emulated/0 0770 media_rw media_rw
+    mkdir /data/data 0771 system system
     start servicemanager
     start hwservicemanager
     start vndservicemanager
@@ -178,7 +192,14 @@ service hybrisdroid_gatekeeper /data/local/tmp/hybrisdroid-gatekeeper
     group system
     disabled
 
-service hybrisdroid_lineage_health /vendor/bin/hw/vendor.lineage.health-service.default
+service hybrisdroid_lineage_health /data/local/tmp/hybrisdroid-lineage-health
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
+service hybrisdroid_lineage_touch /data/local/tmp/hybrisdroid-lineage-touch
     setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     class core
     user root

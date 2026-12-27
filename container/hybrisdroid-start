@@ -93,9 +93,11 @@ done
 
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop servicemanager.ready true
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop hwservicemanager.ready true
+# Disable Wi-Fi Display since host Sailfish owns Wi-Fi / Wi-Fi Direct
+lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop persist.debug.wfd.enable 0
 
 # Start minimal Android 14 runtime helpers needed by system_server
-for svc in apexd memtrack installd suspend power hybrisdroid_health hybrisdroid_lineage_health hybrisdroid_vibrator hybrisdroid_sensors hybrisdroid_thermal hybrisdroid_gatekeeper hybrisdroid_vold netd hybrisdroid_dnsresolver hybrisdroid_audio audioserver lmkd hybrisdroid_allocator hybrisdroid_composer surfaceflinger; do
+for svc in apexd memtrack installd suspend power hybrisdroid_health hybrisdroid_lineage_health hybrisdroid_lineage_touch hybrisdroid_vibrator hybrisdroid_sensors hybrisdroid_thermal hybrisdroid_gatekeeper hybrisdroid_vold netd hybrisdroid_dnsresolver hybrisdroid_audio audioserver lmkd hybrisdroid_allocator hybrisdroid_composer surfaceflinger; do
     if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop "init.svc.$svc" 2>/dev/null || true)" != "running" ]; then
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop ctl.start "$svc"
     fi
