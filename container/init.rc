@@ -151,6 +151,13 @@ service netd /data/local/tmp/hybrisdroid-netd
     group root net_admin
     disabled
 
+service hybrisdroid_dnsresolver /data/local/tmp/hybrisdroid-dnsresolver
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class main
+    user root
+    group root net_admin
+    disabled
+
 service lmkd /system/bin/lmkd
     class core
     user root
