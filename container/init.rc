@@ -158,6 +158,19 @@ service hybrisdroid_dnsresolver /data/local/tmp/hybrisdroid-dnsresolver
     group root net_admin
     disabled
 
+service hybrisdroid_audio /vendor/bin/hw/android.hardware.audio.service
+    class core
+    user root
+    group audio media system
+    disabled
+
+service audioserver /system/bin/audioserver
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group audio media system
+    disabled
+
 service lmkd /system/bin/lmkd
     class core
     user root

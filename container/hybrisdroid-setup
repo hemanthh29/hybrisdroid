@@ -85,6 +85,9 @@ lxc.mount.entry = /system_ext system_ext none bind,ro,create=dir 0 0
 lxc.mount.entry = /product product none bind,ro,create=dir 0 0
 lxc.mount.entry = /vendor vendor none bind,ro,create=dir 0 0
 lxc.mount.entry = $OVL_DIR/vendor_build.prop vendor/build.prop none bind,ro,create=file,optional 0 0
+# Mask host-owned QTI audio HAL with Android's built-in null stub (Sailfish owns PulseAudio/DSP)
+lxc.mount.entry = /vendor/lib64/hw/audio.primary.default.so vendor/lib64/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
+lxc.mount.entry = /vendor/lib/hw/audio.primary.default.so vendor/lib/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
 # Mask host-owned radio features (Wi-Fi/BT/Telephony) so SystemServer skips unneeded services
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.aware.xml none bind,ro,create=file,optional 0 0
