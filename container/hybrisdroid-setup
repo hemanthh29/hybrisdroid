@@ -22,7 +22,26 @@ mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/data" "$ROOTFS/syst
          "$ROOTFS/usr/libexec/droid-hybris/system/etc/init/hw" \
          "$ROOTFS/sbin" "$ROOTFS/second_stage_resources"
 mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
-         "$OVL_DIR/system_upper" "$OVL_DIR/system_work"
+         "$OVL_DIR/system_upper" "$OVL_DIR/system_work" \
+         "$OVL_DIR/priv_app_upper" "$OVL_DIR/priv_app_work" \
+         "$OVL_DIR/app_upper" "$OVL_DIR/app_work"
+# Expose APEX priv-app & app APKs (PermissionController, ExtServices, SdkSandbox, etc.)
+# to PackageManager via overlayfs when apexd cannot run SELinux restorecon inside LXC.
+for apex in /apex/*; do
+    case "$apex" in *@*) continue ;; esac
+    for sub in priv-app app; do
+        [ -d "$apex/$sub" ] || continue
+        if [ "$sub" = "priv-app" ]; then dst="$OVL_DIR/priv_app_upper"; else dst="$OVL_DIR/app_upper"; fi
+        for apk in "$apex/$sub"/*/*.apk; do
+            [ -f "$apk" ] || continue
+            base="$(basename "$apk" .apk)"
+            if [ ! -f "$dst/$base/$base.apk" ]; then
+                mkdir -p "$dst/$base"
+                cp -a "$apk" "$dst/$base/$base.apk"
+            fi
+        done
+    done
+done
 : > "$OVL_DIR/coldboot_done"
 # Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
 if [ -f /vendor/build.prop ]; then
@@ -40,6 +59,8 @@ mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system/battery-history" "$DAT
          "$DATA_DIR/apex/sessions" "$DATA_DIR/apex/active" \
          "$DATA_DIR/apex/backup" "$DATA_DIR/apex/hashtree" \
          "$DATA_DIR/apex/ota_reserved" "$DATA_DIR/apex/decompressed"
+chown -R 1000:1000 "$DATA_DIR/system" "$DATA_DIR/system_ce" "$DATA_DIR/system_de" "$DATA_DIR/anr"
+chmod 0775 "$DATA_DIR/system" "$DATA_DIR/anr"
 # Standard Android root symlinks into /system
 ln -sfn system/bin "$ROOTFS/bin"
 ln -sfn system/etc "$ROOTFS/etc"
@@ -72,6 +93,8 @@ lxc.net.0.ipv4.gateway = $BRIDGE_IP
 
 # Reuse host read-only Android 14 partitions (0 GB duplicate system.img!)
 lxc.mount.entry = /system system none bind,ro,create=dir 0 0
+lxc.mount.entry = overlay system/priv-app overlay lowerdir=/system/priv-app,upperdir=$OVL_DIR/priv_app_upper,workdir=$OVL_DIR/priv_app_work,create=dir 0 0
+lxc.mount.entry = overlay system/app overlay lowerdir=/system/app,upperdir=$OVL_DIR/app_upper,workdir=$OVL_DIR/app_work,create=dir 0 0
 lxc.mount.entry = /system_ext system_ext none bind,ro,create=dir 0 0
 lxc.mount.entry = /product product none bind,ro,create=dir 0 0
 lxc.mount.entry = /vendor vendor none bind,ro,create=dir 0 0

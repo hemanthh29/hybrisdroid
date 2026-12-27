@@ -70,6 +70,7 @@ service vndservicemanager /vendor/bin/vndservicemanager /dev/vndbinder
     group root system readproc
 
 service apexd /system/bin/apexd
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     interface aidl apexservice
     class core
     user root
@@ -113,6 +114,27 @@ service power /vendor/bin/hw/android.hardware.power-service.lineage-libperfmgr
     class core
     user root
     group system
+    disabled
+
+service hybrisdroid_allocator /vendor/bin/hw/vendor.qti.hardware.display.allocator-service
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group graphics drmrpc
+    disabled
+
+service hybrisdroid_composer /data/local/tmp/hybrisdroid-composer
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group graphics drmrpc
+    disabled
+
+service surfaceflinger /system/bin/surfaceflinger
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core animation
+    user root
+    group graphics drmrpc readproc
     disabled
 
 service zygote /data/local/tmp/hybrisdroid-zygote-exec
