@@ -18,6 +18,7 @@ on init
     export BOOTCLASSPATH /apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/apex/com.android.i18n/javalib/core-icu4j.jar
     mkdir /dev/socket 0755 root system
     mkdir /dev/binderfs 0755 root root
+    symlink /dev/socket/zygote /dev/socket/zygote_secondary
     mkdir /mnt/expand 0771 system system
     mkdir /mnt/user 0755 root root
     mkdir /mnt/user/0 0755 root root
@@ -190,6 +191,20 @@ service hybrisdroid_gatekeeper /data/local/tmp/hybrisdroid-gatekeeper
     class core
     user root
     group system
+    disabled
+
+service hybrisdroid_keymaster /data/local/tmp/hybrisdroid-keymaster
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
+service hybrisdroid_keystore2 /system/bin/keystore2 /data/misc/keystore
+    setenv LD_PRELOAD /data/local/tmp/libhybrisdroid_selinux.so
+    class core
+    user root
+    group system keystore readproc
     disabled
 
 service hybrisdroid_lineage_health /data/local/tmp/hybrisdroid-lineage-health

@@ -78,3 +78,49 @@ int getfilecon(const char* path, char** con) {
 int lgetfilecon(const char* path, char** con) {
     return getfilecon(path, con);
 }
+
+static int g_fake_keystore_sehandle = 1;
+
+void* selinux_android_keystore2_key_context_handle(void) {
+    return &g_fake_keystore_sehandle;
+}
+
+int selabel_lookup(void* rec, char** con, const char* key, int type) {
+    (void)rec;
+    (void)key;
+    (void)type;
+    if (!con) return -1;
+    *con = strdup("u:object_r:default_android_keystore_key:s0");
+    return *con ? 0 : -1;
+}
+
+int selabel_lookup_raw(void* rec, char** con, const char* key, int type) {
+    return selabel_lookup(rec, con, key, type);
+}
+
+void selabel_close(void* rec) {
+    (void)rec;
+}
+
+int selinux_check_access(const char* scon, const char* tcon, const char* tclass,
+                         const char* perm, void* auditdata) {
+    (void)scon;
+    (void)tcon;
+    (void)tclass;
+    (void)perm;
+    (void)auditdata;
+    return 0;
+}
+
+int security_check_context(const char* con) {
+    (void)con;
+    return 0;
+}
+
+void freecon(char* con) {
+    free(con);
+}
+
+int is_selinux_enabled(void) {
+    return 0;
+}

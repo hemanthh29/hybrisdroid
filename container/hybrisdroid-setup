@@ -30,8 +30,15 @@ printf '<permissions/>\n' > "$OVL_DIR/empty_perms.xml"
 printf '<manifest version="1.0" type="device"/>\n' > "$OVL_DIR/empty_manifest.xml"
 # Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
 # Clear ro.frp.pst so PersistentDataBlockService never touches host raw FRP partition
+# Clear *.abilist32 so ZygoteProcess.bootCompleted() does not expect a 32-bit zygote_secondary
 if [ -f /vendor/build.prop ]; then
-    sed -e 's/^ro\.zygote=.*/ro.zygote=zygote64/' -e 's/^ro\.frp\.pst=.*/ro.frp.pst=/' /vendor/build.prop > "$OVL_DIR/vendor_build.prop"
+    sed -e 's/^ro\.zygote=.*/ro.zygote=zygote64/' -e 's/^ro\.frp\.pst=.*/ro.frp.pst=/' -e 's/^ro\.vendor\.product\.cpu\.abilist32=.*/ro.vendor.product.cpu.abilist32=/' /vendor/build.prop > "$OVL_DIR/vendor_build.prop"
+fi
+if [ -f /system/build.prop ]; then
+    sed -e 's/^ro\.system\.product\.cpu\.abilist32=.*/ro.system.product.cpu.abilist32=/' /system/build.prop > "$OVL_DIR/system_build.prop"
+fi
+if [ -f /odm/etc/build.prop ]; then
+    sed -e 's/^ro\.odm\.product\.cpu\.abilist32=.*/ro.odm.product.cpu.abilist32=/' /odm/etc/build.prop > "$OVL_DIR/odm_build.prop"
 fi
 mkdir -p "$ROOTFS/mnt/expand" "$ROOTFS/mnt/user/0" \
          "$ROOTFS/mnt/runtime/default" "$ROOTFS/mnt/runtime/read" \
@@ -46,6 +53,7 @@ mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system/battery-history" "$DAT
          "$DATA_DIR/media/0" "$DATA_DIR/misc_ce/0" "$DATA_DIR/misc_de/0" \
          "$DATA_DIR/misc/zoneinfo" "$DATA_DIR/misc/profiles/cur/0" \
          "$DATA_DIR/misc/profiles/ref" "$DATA_DIR/misc/apexdata/com.android.art" \
+         "$DATA_DIR/misc/keystore" \
          "$DATA_DIR/misc/apexdata/com.android.tethering/netstats" \
          "$DATA_DIR/misc/user/0" "$DATA_DIR/misc/installd" \
          "$DATA_DIR/misc_ce/0" "$DATA_DIR/misc_de/0" \
@@ -80,6 +88,8 @@ lxc.namespace.keep =
 # Minimal pseudo-filesystems (proc:rw needed by init SetKptrRestrict)
 lxc.mount.auto = proc:rw sys:ro cgroup:ro
 lxc.pty.max = 1024
+# Allow Android apps and UI threads to adjust nice priority (fixes setThreadPriority SecurityException)
+lxc.prlimit.nice = 40
 
 # Isolated networking via hybrisdroid0 bridge
 lxc.net.0.type = veth
@@ -96,6 +106,8 @@ lxc.mount.entry = /system_ext system_ext none bind,ro,create=dir 0 0
 lxc.mount.entry = /product product none bind,ro,create=dir 0 0
 lxc.mount.entry = /vendor vendor none bind,ro,create=dir 0 0
 lxc.mount.entry = $OVL_DIR/vendor_build.prop vendor/build.prop none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/system_build.prop system/build.prop none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/odm_build.prop odm/etc/build.prop none bind,ro,create=file,optional 0 0
 # Mask host-owned QTI audio HAL with Android's built-in null stub (Sailfish owns PulseAudio/DSP)
 lxc.mount.entry = /vendor/lib64/hw/audio.primary.default.so vendor/lib64/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /vendor/lib/hw/audio.primary.default.so vendor/lib/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
@@ -111,6 +123,7 @@ lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardwa
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.gsm.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.ims.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.fingerprint.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.location.gps.xml none bind,ro,create=file,optional 0 0
 # Mask vendor FrameworksResCommon.apk (enables config_enableWifiDisplay=true without wifi.direct)
 lxc.mount.entry = $OVL_DIR/coldboot_done vendor/overlay/FrameworksResCommon.apk none bind,ro,create=file,optional 0 0
 # Mask host-owned bare-metal VINTF HAL manifests (Sailfish owns USB, touch polling, LiveDisplay)
@@ -118,6 +131,8 @@ lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/android.
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.lineage.touch@1.0-service.oplus.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.lineage.livedisplay@2.1-service.oplus-pa.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.lineage.livedisplay@2.1-service.oplus-se.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/android.hardware.gnss@2.1-service-qti.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.qti.gnss@4.0-service.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
 lxc.mount.entry = /apex mnt/host_apex none rbind,ro,rslave,create=dir 0 0
 lxc.mount.entry = /linkerconfig mnt/host_linkerconfig none rbind,ro,rslave,create=dir 0 0
