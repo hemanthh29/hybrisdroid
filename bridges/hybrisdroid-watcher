@@ -23,6 +23,12 @@ LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
 HOME_RE = re.compile(r"HybrisDroidHome.*:\s*HOME")
+VOIP_FGS_RE = re.compile(
+    r"Background started FGS:.*callingPackage:\s*([a-zA-Z0-9._-]+).*?"
+    r"(VoiceFG|Call(?:ing|Service)|Voip)",
+    re.IGNORECASE,
+)
+CALL_RINGTONE_RE = re.compile(r"CallRingtoneLoader")
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
 NO_FORCE_STOP = {"com.android.settings", "com.android.systemui"}
@@ -180,16 +186,54 @@ def main() -> int:
     threading.Thread(target=app_sync_watcher, args=(stop_event,), daemon=True).start()
 
     proc = subprocess.Popen(
-        LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I", "hybrisdroid-composer:I", "HybrisDroidHome:I"],
+        LXC + [
+            "/system/bin/logcat", "-T", "1", "-s",
+            "ActivityTaskManager:I",
+            "ActivityManager:I",
+            "MediaPlayer:W",
+            "hybrisdroid-composer:I",
+            "HybrisDroidHome:I",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
         bufsize=1,
     )
     last_pkg = ""
+    last_voip_wake = 0.0
+
+    def wake_voip_app(voip_pkg: str) -> None:
+        nonlocal last_pkg, last_voip_wake
+        now = time.monotonic()
+        if now - last_voip_wake < 4.0:
+            return
+        last_voip_wake = now
+        print(f"hybrisdroid-watcher: incoming VoIP call detected -> waking & raising {voip_pkg}", flush=True)
+        subprocess.run([NAV_BIN, "wakeup"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([WM_BIN, "freeze"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            LXC + ["/system/bin/cmd", "package", "resolve-activity", "--brief", voip_pkg],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            LXC + ["/system/bin/monkey", "-p", voip_pkg, "-c", "android.intent.category.LAUNCHER", "1"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.25)
+        subprocess.run([WM_BIN, "raise", voip_pkg, voip_pkg], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        active_app_state["pkg"] = voip_pkg
+        last_pkg = voip_pkg
+
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
+            mv = VOIP_FGS_RE.search(line)
+            if mv:
+                wake_voip_app(mv.group(1))
+                continue
+            if CALL_RINGTONE_RE.search(line):
+                wake_voip_app("com.whatsapp")
+                continue
             if HOME_RE.search(line):
                 print("hybrisdroid-watcher: Android HOME -> hiding active card to return to Sailfish", flush=True)
                 subprocess.run([WM_BIN, "freeze"], check=False)
