@@ -10,6 +10,11 @@
 
 #define LOG_TAG "hybrisdroid-netd"
 
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <android/net/BnNetd.h>
 #include <binder/IServiceManager.h>
 #include <binder/IPCThreadState.h>
@@ -116,7 +121,23 @@ class HybrisDroidNetd final : public ::android::net::BnNetd {
         }
         return ::android::binder::Status::ok();
     }
-    ::android::binder::Status interfaceSetCfg(const ::android::net::InterfaceConfigurationParcel& cfg) override { return ::android::binder::Status::ok(); }
+    ::android::binder::Status interfaceSetCfg(const ::android::net::InterfaceConfigurationParcel& cfg) override {
+        // Strictly allow configuring container-local eth0 only (no host netns access).
+        if (cfg.ifName == "eth0" && !cfg.ipv4Addr.empty() && cfg.prefixLength > 0 && cfg.prefixLength <= 32) {
+            int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
+            if (sock >= 0) {
+                struct ifreq ifr{};
+                strncpy(ifr.ifr_name, "eth0", IFNAMSIZ - 1);
+                auto* sin = reinterpret_cast<struct sockaddr_in*>(&ifr.ifr_addr);
+                sin->sin_family = AF_INET;
+                if (::inet_pton(AF_INET, cfg.ipv4Addr.c_str(), &sin->sin_addr) == 1) {
+                    ::ioctl(sock, SIOCSIFADDR, &ifr);
+                }
+                ::close(sock);
+            }
+        }
+        return ::android::binder::Status::ok();
+    }
     ::android::binder::Status interfaceSetIPv6PrivacyExtensions(const ::std::string& ifName, bool enable) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status interfaceClearAddrs(const ::std::string& ifName) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status interfaceSetEnableIPv6(const ::std::string& ifName, bool enable) override { return ::android::binder::Status::ok(); }

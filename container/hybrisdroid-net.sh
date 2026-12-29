@@ -36,6 +36,7 @@ start_net() {
             :
         else
             dnsmasq \
+                --port=0 \
                 --conf-file=/dev/null \
                 -u nobody \
                 --strict-order \
@@ -43,6 +44,8 @@ start_net() {
                 --pid-file="$PID_FILE" \
                 --listen-address="$BRIDGE_IP" \
                 --dhcp-range="$DHCP_RANGE" \
+                --dhcp-option=option:router,"$BRIDGE_IP" \
+                --dhcp-option=option:dns-server,"$BRIDGE_IP" \
                 --dhcp-lease-max=32 \
                 --dhcp-no-override \
                 --except-interface=lo \
