@@ -21,6 +21,8 @@ NAV_BIN = "/home/.hybrisdroid/bin/hybrisdroid-nav"
 DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
 LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
+CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
+PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
 
 
@@ -116,7 +118,7 @@ def main() -> int:
     threading.Thread(target=launch_server, args=(stop_event,), daemon=True).start()
 
     proc = subprocess.Popen(
-        LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I"],
+        LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I", "hybrisdroid-composer:I"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -126,6 +128,22 @@ def main() -> int:
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
+            mc = CLOSED_RE.search(line)
+            if mc:
+                pkg = mc.group(1)
+                if PKG_RE.match(pkg):
+                    print(f"hybrisdroid-watcher: closing background app {pkg}", flush=True)
+                    subprocess.run(
+                        LXC + ["/system/bin/am", "force-stop", pkg],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if active_app_state["pkg"] == pkg:
+                        active_app_state["pkg"] = ""
+                    if last_pkg == pkg:
+                        last_pkg = ""
+                continue
             m = DISPLAYED_RE.search(line)
             if not m:
                 continue

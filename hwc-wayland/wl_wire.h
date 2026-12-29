@@ -98,6 +98,9 @@ class Client {
         if (mShmId) {
             mBoundShm = bindGlobalLocked(mShmId, "wl_shm", 1);
         }
+        if (mQtSurfExtId) {
+            mBoundQtSurfExt = bindGlobalLocked(mQtSurfExtId, "qt_surface_extension", 1);
+        }
         if (mSeatId) {
             mBoundSeat = bindGlobalLocked(mSeatId, "wl_seat", mSeatVer < 3 ? mSeatVer : 3);
             if (mBoundSeat) {
@@ -172,11 +175,12 @@ class Client {
         if (mWindows.empty() && mSurfaceId && mShellSurfaceId) {
             sendStringLocked(mShellSurfaceId, 8 /* set_title */, (title.empty() ? app_id : title).c_str());
             sendStringLocked(mShellSurfaceId, 9 /* set_class */, app_id.c_str());
-            mWindows[app_id] = Window{mSurfaceId, mShellSurfaceId};
+            uint32_t ext_surf = attachExtendedSurfaceLocked(mSurfaceId, app_id);
+            mWindows[app_id] = Window{mSurfaceId, mShellSurfaceId, ext_surf};
             mActiveSurfaceId = mSurfaceId;
             mActiveAppId = app_id;
-            ALOGI("wl_wire: claimed initial window app=%s surface=%u title=%s",
-                  app_id.c_str(), mSurfaceId, title.c_str());
+            ALOGI("wl_wire: claimed initial window app=%s surface=%u ext=%u title=%s",
+                  app_id.c_str(), mSurfaceId, ext_surf, title.c_str());
             return mSurfaceId;
         }
         uint32_t surf = allocIdLocked();
@@ -186,13 +190,14 @@ class Client {
         sendStringLocked(shell_surf, 8 /* set_title */, (title.empty() ? app_id : title).c_str());
         sendStringLocked(shell_surf, 9 /* set_class */, app_id.c_str());
         sendMsgLocked(shell_surf, 5 /* set_fullscreen */, {0, 0, 0});
+        uint32_t ext_surf = attachExtendedSurfaceLocked(surf, app_id);
         sendMsgLocked(surf, 6 /* commit */, {});
         mShellSurfaceIds.insert(shell_surf);
-        mWindows[app_id] = Window{surf, shell_surf};
+        mWindows[app_id] = Window{surf, shell_surf, ext_surf};
         mActiveSurfaceId = surf;
         mActiveAppId = app_id;
-        ALOGI("wl_wire: created per-app window app=%s surface=%u shell=%u title=%s (total=%zu)",
-              app_id.c_str(), surf, shell_surf, title.c_str(), mWindows.size());
+        ALOGI("wl_wire: created per-app window app=%s surface=%u shell=%u ext=%u title=%s (total=%zu)",
+              app_id.c_str(), surf, shell_surf, ext_surf, title.c_str(), mWindows.size());
         return surf;
     }
 
@@ -222,7 +227,12 @@ class Client {
         if (it == mWindows.end()) return;
         uint32_t surf = it->second.surface_id;
         uint32_t shell_surf = it->second.shell_surface_id;
+        uint32_t ext_surf = it->second.ext_surface_id;
         mShellSurfaceIds.erase(shell_surf);
+        if (ext_surf) {
+            mExtSurfaceIds.erase(ext_surf);
+            mExtSurfToApp.erase(ext_surf);
+        }
         mWindows.erase(it);
         if (mFd >= 0) {
             // wl_surface.destroy is op 0; wl_shell_surface has no destroy in v1.
@@ -446,8 +456,17 @@ class Client {
 
     void setBufferReleaseCallback(std::function<void(uint32_t)> cb) { mOnBufferRelease = std::move(cb); }
     void setTouchCallback(std::function<void(const TouchEvent&)> cb) { mOnTouch = std::move(cb); }
+    void setWindowCloseCallback(std::function<void(const std::string&)> cb) { mOnWindowClose = std::move(cb); }
 
    private:
+    uint32_t attachExtendedSurfaceLocked(uint32_t surf_id, const std::string& app_id) {
+        if (!mBoundQtSurfExt || !surf_id) return 0;
+        uint32_t ext_id = allocIdLocked();
+        sendMsgLocked(mBoundQtSurfExt, 0 /* get_extended_surface */, {ext_id, surf_id});
+        mExtSurfaceIds.insert(ext_id);
+        mExtSurfToApp[ext_id] = app_id;
+        return ext_id;
+    }
     uint32_t allocIdLocked() { return mNextId++; }
 
     bool sendMsgLocked(uint32_t obj_id, uint16_t op, const std::vector<uint32_t>& words) {
@@ -578,10 +597,25 @@ class Client {
                 if (iface == "wl_compositor") { mCompositorId = name; mCompositorVer = ver; }
                 else if (iface == "android_wlegl") { mAndroidWleglId = name; mWleglVer = ver; }
                 else if (iface == "wl_shm") { mShmId = name; }
+                else if (iface == "qt_surface_extension") { mQtSurfExtId = name; }
                 else if (iface == "wl_shell") { mWlShellId = name; }
                 else if (iface == "xdg_wm_base") { mXdgWmBaseId = name; mXdgVer = ver; }
                 else if (iface == "wl_seat") { mSeatId = name; mSeatVer = ver; }
             }
+        } else if (mExtSurfaceIds.count(oid)) {
+            if (op == 2 /* qt_extended_surface.close */) {
+                std::string app_id;
+                {
+                    std::lock_guard<std::mutex> lock(mSendMu);
+                    auto it = mExtSurfToApp.find(oid);
+                    if (it != mExtSurfToApp.end()) app_id = it->second;
+                }
+                if (!app_id.empty()) {
+                    ALOGI("wl_wire: qt_extended_surface.close app=%s ext=%u", app_id.c_str(), oid);
+                    if (mOnWindowClose) mOnWindowClose(app_id);
+                }
+            }
+            // Ignore onscreen_visibility (op 0) & set_generic_property (op 1).
         } else if (mShellSurfaceIds.count(oid) && op == 0 /* ping */ && plen >= 4) {
             uint32_t serial = 0;
             memcpy(&serial, p, 4);
@@ -640,7 +674,8 @@ class Client {
             }
         } else if (op == 0 /* wl_buffer.release or wl_callback.done */) {
             if (oid != mRegistryId && oid != mBoundXdg && oid != mXdgSurfaceId &&
-                oid != mXdgToplevelId && !mShellSurfaceIds.count(oid) && oid != mTouchId && oid != 1) {
+                oid != mXdgToplevelId && !mShellSurfaceIds.count(oid) &&
+                !mExtSurfaceIds.count(oid) && oid != mTouchId && oid != 1) {
                 bool isKnown = false;
                 {
                     std::lock_guard<std::mutex> lock(mBufMu);
@@ -662,6 +697,7 @@ class Client {
     uint32_t mCompositorId = 0, mCompositorVer = 0;
     uint32_t mAndroidWleglId = 0, mWleglVer = 0;
     uint32_t mShmId = 0;
+    uint32_t mQtSurfExtId = 0;
     uint32_t mWlShellId = 0;
     uint32_t mXdgWmBaseId = 0, mXdgVer = 0;
     uint32_t mSeatId = 0, mSeatVer = 0;
@@ -669,6 +705,7 @@ class Client {
     uint32_t mBoundCompositor = 0;
     uint32_t mBoundWlegl = 0;
     uint32_t mBoundShm = 0;
+    uint32_t mBoundQtSurfExt = 0;
     uint32_t mBoundWlShell = 0;
     uint32_t mShellSurfaceId = 0;
     uint32_t mBoundXdg = 0;
@@ -681,11 +718,14 @@ class Client {
     struct Window {
         uint32_t surface_id = 0;
         uint32_t shell_surface_id = 0;
+        uint32_t ext_surface_id = 0;
     };
     uint32_t mActiveSurfaceId = 0;
     std::string mActiveAppId;
     std::map<std::string, Window> mWindows;
     std::set<uint32_t> mShellSurfaceIds;
+    std::set<uint32_t> mExtSurfaceIds;
+    std::map<uint32_t, std::string> mExtSurfToApp;
 
     bool mSyncDone = false;
     bool mConfigured = false;
@@ -695,6 +735,7 @@ class Client {
     std::map<uint32_t, bool> mKnownBuffers;
     std::function<void(uint32_t)> mOnBufferRelease;
     std::function<void(const TouchEvent&)> mOnTouch;
+    std::function<void(const std::string&)> mOnWindowClose;
 
    public:
     void trackBuffer(uint32_t buf_id) {
