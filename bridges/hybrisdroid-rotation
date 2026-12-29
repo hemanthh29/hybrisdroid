@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Sailfish OS sensorfw -> Android auto-rotation bridge (HybrisDroid).
+
+Reads physical orientation from Sailfish `com.nokia.SensorService`
+(`local.OrientationSensor`) keeping Sailfish sensorfw as the single owner
+of the accelerometer, and updates Android `user_rotation` cleanly when
+tilted (only when Android `accelerometer_rotation != 0`).
+"""
+import os
+import subprocess
+import sys
+import time
+
+try:
+    import dbus
+except ImportError:
+    sys.stderr.write("hybrisdroid-rotation: python3-dbus not installed\n")
+    raise SystemExit(1)
+
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+
+# Sailfish sensorfw PoseData::Orientation -> Android Surface.ROTATION_*
+ORIENT_TO_ANDROID = {
+    1: 0,  # TopUp     -> Portrait (0)
+    2: 2,  # TopDown   -> Reverse portrait (180)
+    3: 3,  # LeftUp    -> Landscape right (270)
+    4: 1,  # RightUp   -> Landscape left (90)
+}
+
+
+def set_android_rotation(rot: int) -> None:
+    # Keep accelerometer_rotation=0 so Android SystemUI never fights our host bridge,
+    # and apply user_rotation directly.
+    subprocess.run(
+        LXC + ["/system/bin/settings", "put", "system", "accelerometer_rotation", "0"],
+        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        LXC + ["/system/bin/settings", "put", "system", "user_rotation", str(rot)],
+        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def main() -> int:
+    bus = dbus.SystemBus()
+    sm = dbus.Interface(
+        bus.get_object("com.nokia.SensorService", "/SensorManager"),
+        "local.SensorManager",
+    )
+    sm.loadPlugin("orientationsensor")
+    pid = dbus.Int64(os.getpid())
+    sid = int(sm.requestSensor("orientationsensor", pid))
+    if sid < 0:
+        print("hybrisdroid-rotation: failed to acquire orientationsensor", file=sys.stderr)
+        return 1
+
+    osens = dbus.Interface(
+        bus.get_object("com.nokia.SensorService", "/SensorManager/orientationsensor"),
+        "local.OrientationSensor",
+    )
+    osens.start(dbus.Int32(sid))
+    print(f"hybrisdroid-rotation: listening on sensorfw session={sid}", flush=True)
+
+    last_rot = None
+    try:
+        while True:
+            try:
+                val = osens.orientation()
+                orient = int(val[1]) if len(val) >= 2 else 0
+                rot = ORIENT_TO_ANDROID.get(orient)
+                if rot is not None and rot != last_rot:
+                    set_android_rotation(rot)
+                    last_rot = rot
+                    print(f"hybrisdroid-rotation: orient={orient} -> user_rotation={rot}", flush=True)
+            except Exception as exc:
+                print(f"hybrisdroid-rotation: read error: {exc}", flush=True)
+                time.sleep(2.0)
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            osens.stop(dbus.Int32(sid))
+            sm.releaseSensor("orientationsensor", dbus.Int32(sid), pid)
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

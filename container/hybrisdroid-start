@@ -130,7 +130,7 @@ if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop init.svc
 fi
 
 # Start lightweight host bridges cleanly (idempotent)
-for daemon in hybrisdroid-audio hybrisdroid-haptics hybrisdroid-notif hybrisdroid-watcher; do
+for daemon in hybrisdroid-audio hybrisdroid-haptics hybrisdroid-notif hybrisdroid-rotation hybrisdroid-watcher; do
     if [ -x "/home/.hybrisdroid/bin/$daemon" ] && ! pgrep -f "/home/.hybrisdroid/bin/$daemon" >/dev/null 2>&1; then
         nohup "/home/.hybrisdroid/bin/$daemon" >"/tmp/${daemon}.log" 2>&1 </dev/null &
     fi
