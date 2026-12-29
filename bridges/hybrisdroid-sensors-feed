@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Sailfish OS sensorfw -> HybrisDroid raw sensor feed daemon.
+
+Reads real accelerometer, gyroscope, ambient light (ALS), and proximity data
+from Sailfish OS `com.nokia.SensorService` over system D-Bus (keeping Sailfish
+sensorfw as the single hardware owner) and forwards compact 32-byte little-endian
+datagrams to the container's /dev/socket/hybrisdroid_sensors socket.
+
+Packet layout (<qifffI = 28 bytes):
+  int64  timestamp_ns (monotonic/sensorfw)
+  int32  sensor_type  (1=ACCEL, 4=GYRO, 5=LIGHT, 8=PROXIMITY)
+  float  x
+  float  y
+  float  z
+  uint32 flags (reserved)
+"""
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+try:
+    import dbus
+except ImportError:
+    sys.stderr.write("hybrisdroid-sensors-feed: python3-dbus not installed\n")
+    raise SystemExit(1)
+
+LXC_BASE = "/home/.hybrisdroid/lxc"
+LXC_NAME = "hybrisdroid"
+REL_SOCK = "dev/socket/hybrisdroid_sensors"
+
+SENSOR_SPECS = [
+    # (sensorfw plugin, dbus interface, method, Android sensor type, mode)
+    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "xyz"),
+    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "xyz"),
+    ("alssensor", "local.ALSSensor", "lux", 5, "scalar"),
+    ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar"),
+]
+
+
+def get_sock_path() -> str:
+    pid = subprocess.check_output(
+        ["lxc-info", "-P", LXC_BASE, "-n", LXC_NAME, "-p", "-H"],
+        text=True,
+    ).strip()
+    if not pid.isdigit():
+        raise RuntimeError("hybrisdroid container is not running")
+    return f"/proc/{pid}/root/{REL_SOCK}"
+
+
+def main() -> int:
+    sock_path = get_sock_path()
+    bus = dbus.SystemBus()
+    sm = dbus.Interface(
+        bus.get_object("com.nokia.SensorService", "/SensorManager"),
+        "local.SensorManager",
+    )
+    pid = dbus.Int64(os.getpid())
+    active = []
+    for name, iface, method, atype, mode in SENSOR_SPECS:
+        try:
+            sm.loadPlugin(name)
+            sid = int(sm.requestSensor(name, pid))
+            if sid >= 0:
+                s = dbus.Interface(
+                    bus.get_object("com.nokia.SensorService", f"/SensorManager/{name}"),
+                    iface,
+                )
+                try:
+                    s.setInterval(dbus.Int32(sid), dbus.UInt32(100))
+                except Exception:
+                    pass
+                s.start(dbus.Int32(sid))
+                active.append((name, sid, s, method, atype, mode))
+                print(f"hybrisdroid-sensors-feed: active {name} (type={atype}, session={sid})", flush=True)
+        except Exception as exc:
+            print(f"hybrisdroid-sensors-feed: skip {name}: {exc}", flush=True)
+
+    if not active:
+        print("hybrisdroid-sensors-feed: no sensors acquired", file=sys.stderr)
+        return 1
+
+    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        while True:
+            for name, sid, s, method, atype, mode in active:
+                try:
+                    val = getattr(s, method)()
+                    ts = int(val[0]) if len(val) >= 1 else time.monotonic_ns()
+                    if mode == "xyz" and len(val) >= 4:
+                        x, y, z = float(val[1]), float(val[2]), float(val[3])
+                    elif mode == "scalar" and len(val) >= 2:
+                        x, y, z = float(val[1]), 0.0, 0.0
+                    else:
+                        continue
+                    pkt = struct.pack("<qifffI", ts, atype, x, y, z, 0)
+                    try:
+                        tx.sendto(pkt, sock_path)
+                    except OSError:
+                        pass
+                except Exception:
+                    continue
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for name, sid, s, *_ in active:
+            try:
+                s.stop(dbus.Int32(sid))
+                sm.releaseSensor(name, dbus.Int32(sid), pid)
+            except Exception:
+                pass
+        tx.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

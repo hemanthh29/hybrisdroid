@@ -5,15 +5,12 @@
  *
  * Reads or writes Android's primary text clipboard directly via
  * android.content.IClipboard (since AOSP 14 `cmd clipboard` has no shell impl).
- *
- * Usage:
- *   CLASSPATH=/data/local/tmp/hybrisdroid-clipboard.jar app_process64 /system/bin HybrisDroidClipboard get
- *   CLASSPATH=/data/local/tmp/hybrisdroid-clipboard.jar app_process64 /system/bin HybrisDroidClipboard set "text"
  */
 
 import android.content.ClipData;
 import android.os.IBinder;
 
+import java.io.FileWriter;
 import java.lang.reflect.Method;
 
 public final class HybrisDroidClipboard {
@@ -37,19 +34,34 @@ public final class HybrisDroidClipboard {
         throw new NoSuchMethodError(name);
     }
 
+    private static void emit(String outPath, String text) throws Exception {
+        if (outPath != null) {
+            try (FileWriter fw = new FileWriter(outPath)) {
+                fw.write(text);
+                fw.flush();
+            }
+        } else {
+            System.out.print(text);
+            System.out.flush();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length < 1) {
-            System.err.println("Usage: HybrisDroidClipboard [get|set <text>]");
+            System.err.println("Usage: HybrisDroidClipboard [get [out_file]|set <text>]");
             System.exit(1);
         }
         Object cb = getClipboardService();
         String cmd = args[0];
 
         if ("get".equals(cmd)) {
+            String outPath = args.length >= 2 ? args[1] : null;
             Method m = findMethod(cb.getClass(), "getPrimaryClip", 1);
             int pc = m.getParameterCount();
             Object res;
-            if (pc == 4) {
+            if (pc == 5) {
+                res = m.invoke(cb, CALLING_PKG, null, USER_ID, 0, false);
+            } else if (pc == 4) {
                 res = m.invoke(cb, CALLING_PKG, null, USER_ID, 0);
             } else if (pc == 3) {
                 res = m.invoke(cb, CALLING_PKG, null, USER_ID);
@@ -59,9 +71,11 @@ public final class HybrisDroidClipboard {
             if (res instanceof ClipData) {
                 ClipData cd = (ClipData) res;
                 if (cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
-                    System.out.print(cd.getItemAt(0).getText().toString());
+                    emit(outPath, cd.getItemAt(0).getText().toString());
+                    return;
                 }
             }
+            emit(outPath, "");
             return;
         }
 
@@ -79,7 +93,7 @@ public final class HybrisDroidClipboard {
             return;
         }
 
-        System.err.println("Usage: HybrisDroidClipboard [get|set <text>]");
+        System.err.println("Usage: HybrisDroidClipboard [get [out_file]|set <text>]");
         System.exit(1);
     }
 }
