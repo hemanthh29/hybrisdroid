@@ -8,7 +8,6 @@ LXC="lxc-attach -P /home/.hybrisdroid/lxc -n hybrisdroid --"
 DENSITY="${1:-391}"
 
 DISABLED_PACKAGES=(
-    com.android.systemui
     org.lineageos.setupwizard
     org.lineageos.audiofx
     org.codeaurora.ims
