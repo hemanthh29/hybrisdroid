@@ -1,0 +1,185 @@
+/*
+ * HybrisDroid Multi-Touch Wayland -> Android InputFlinger Bridge (Chapter 4)
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Receives compact 20-byte touch datagrams from hybrisdroid-composer over
+ * /dev/socket/hybrisdroid_input (zero /dev/uinput, zero host input exposure)
+ * and injects MotionEvents directly into Android's InputManagerGlobal.
+ */
+
+import android.net.LocalSocketAddress;
+import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+
+import java.io.File;
+import java.io.FileDescriptor;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public final class HybrisDroidInput {
+    private static final String SOCKET_PATH = "/dev/socket/hybrisdroid_input";
+    private static final int TYPE_DOWN = 0;
+    private static final int TYPE_UP = 1;
+    private static final int TYPE_MOTION = 2;
+    private static final int TYPE_FRAME = 3;
+    private static final int TYPE_CANCEL = 4;
+    private static final int INJECT_MODE_ASYNC = 0;
+
+    private static final class Pointer {
+        final int id;
+        float x;
+        float y;
+        Pointer(int id, float x, float y) {
+            this.id = id;
+            this.x = x;
+            this.y = y;
+        }
+    }
+
+    private final Object inputManager;
+    private final Method injectMethod;
+    private final LinkedHashMap<Integer, Pointer> active = new LinkedHashMap<>();
+    private long downTimeMs = 0;
+
+    private HybrisDroidInput() throws Exception {
+        Class<?> cls = Class.forName("android.hardware.input.InputManagerGlobal");
+        Method getInst = cls.getMethod("getInstance");
+        inputManager = getInst.invoke(null);
+        injectMethod = cls.getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
+    }
+
+    private void inject(int action, long eventTimeMs, int actionIndex) {
+        int count = active.size();
+        if (count == 0) return;
+
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
+        int i = 0;
+        for (Pointer p : active.values()) {
+            MotionEvent.PointerProperties pp = new MotionEvent.PointerProperties();
+            pp.id = p.id;
+            pp.toolType = MotionEvent.TOOL_TYPE_FINGER;
+            props[i] = pp;
+
+            MotionEvent.PointerCoords pc = new MotionEvent.PointerCoords();
+            pc.x = p.x;
+            pc.y = p.y;
+            pc.pressure = 1.0f;
+            pc.size = 1.0f;
+            coords[i] = pc;
+            i++;
+        }
+
+        int finalAction = action;
+        if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) {
+            finalAction = action | (actionIndex << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+        }
+
+        MotionEvent ev = MotionEvent.obtain(
+                downTimeMs, eventTimeMs, finalAction, count, props, coords,
+                0 /* metaState */, 0 /* buttonState */, 1.0f /* xPrecision */, 1.0f /* yPrecision */,
+                0 /* deviceId */, 0 /* edgeFlags */, InputDevice.SOURCE_TOUCHSCREEN, 0 /* flags */);
+        try {
+            injectMethod.invoke(inputManager, ev, INJECT_MODE_ASYNC);
+        } catch (Throwable t) {
+            System.err.println("hybrisdroid-input: inject failed: " + t);
+        } finally {
+            ev.recycle();
+        }
+    }
+
+    private int indexOf(int id) {
+        int idx = 0;
+        for (Map.Entry<Integer, Pointer> e : active.entrySet()) {
+            if (e.getKey() == id) return idx;
+            idx++;
+        }
+        return -1;
+    }
+
+    private void handlePacket(int type, int id, float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        switch (type) {
+            case TYPE_DOWN: {
+                if (active.isEmpty()) {
+                    downTimeMs = now;
+                    active.put(id, new Pointer(id, x, y));
+                    inject(MotionEvent.ACTION_DOWN, now, 0);
+                } else {
+                    active.put(id, new Pointer(id, x, y));
+                    inject(MotionEvent.ACTION_POINTER_DOWN, now, indexOf(id));
+                }
+                break;
+            }
+            case TYPE_MOTION: {
+                Pointer p = active.get(id);
+                if (p != null) {
+                    p.x = x;
+                    p.y = y;
+                    inject(MotionEvent.ACTION_MOVE, now, 0);
+                }
+                break;
+            }
+            case TYPE_UP: {
+                int idx = indexOf(id);
+                if (idx >= 0) {
+                    if (active.size() == 1) {
+                        inject(MotionEvent.ACTION_UP, now, 0);
+                    } else {
+                        inject(MotionEvent.ACTION_POINTER_UP, now, idx);
+                    }
+                    active.remove(id);
+                }
+                break;
+            }
+            case TYPE_CANCEL: {
+                if (!active.isEmpty()) {
+                    inject(MotionEvent.ACTION_CANCEL, now, 0);
+                    active.clear();
+                }
+                break;
+            }
+            case TYPE_FRAME:
+            default:
+                break;
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        File sockFile = new File(SOCKET_PATH);
+        if (sockFile.exists()) sockFile.delete();
+
+        FileDescriptor fd = Os.socket(OsConstants.AF_UNIX, OsConstants.SOCK_DGRAM, 0);
+        // Use LocalSocketAddress helper? Use android.net.LocalServerSocket? No, Os.bind(UnixSocketAddress) works directly!
+        Class<?> addrCls = Class.forName("android.system.UnixSocketAddress");
+        Object sockAddr = addrCls.getMethod("createFileSystem", String.class).invoke(null, SOCKET_PATH);
+        Method bindMethod = Os.class.getMethod("bind", FileDescriptor.class, java.net.SocketAddress.class);
+        bindMethod.invoke(null, fd, sockAddr);
+        Os.chmod(SOCKET_PATH, 0660);
+
+        System.out.println("hybrisdroid-input: listening on " + SOCKET_PATH);
+        HybrisDroidInput bridge = new HybrisDroidInput();
+
+        byte[] raw = new byte[20];
+        ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        while (true) {
+            int n = Os.read(fd, raw, 0, raw.length);
+            if (n >= 20) {
+                buf.position(0);
+                int type = buf.getInt();
+                int id = buf.getInt();
+                buf.getInt(); // time_ms (we use Android uptimeMillis for InputFlinger)
+                float x = buf.getFloat();
+                float y = buf.getFloat();
+                bridge.handlePacket(type, id, x, y);
+            }
+        }
+    }
+}

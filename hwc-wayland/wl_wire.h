@@ -113,6 +113,8 @@ class Client {
 
         sendStringLocked(mXdgToplevelId, 2 /* set_title */, "HybrisDroid");
         sendStringLocked(mXdgToplevelId, 3 /* set_app_id */, "org.hybrisdroid.runtime");
+        // Request fullscreen (xdg_toplevel.set_fullscreen, op 11, output=null)
+        sendMsgLocked(mXdgToplevelId, 11 /* set_fullscreen */, {0});
         // Initial empty commit to elicit xdg_surface.configure
         sendMsgLocked(mSurfaceId, 6 /* commit */, {});
 
@@ -411,7 +413,12 @@ class Client {
         } else if (op == 0 /* wl_buffer.release or wl_callback.done */) {
             if (oid != mRegistryId && oid != mBoundXdg && oid != mXdgSurfaceId &&
                 oid != mXdgToplevelId && oid != mTouchId && oid != 1) {
-                if (mOnBufferRelease && mKnownBuffers.count(oid)) {
+                bool isKnown = false;
+                {
+                    std::lock_guard<std::mutex> lock(mBufMu);
+                    isKnown = mKnownBuffers.count(oid) != 0;
+                }
+                if (mOnBufferRelease && isKnown) {
                     mOnBufferRelease(oid);
                 } else {
                     mSyncDone = true;
@@ -441,13 +448,20 @@ class Client {
     bool mSyncDone = false;
     bool mConfigured = false;
     std::vector<uint8_t> mInBuf;
+    std::mutex mBufMu;
     std::map<uint32_t, bool> mKnownBuffers;
     std::function<void(uint32_t)> mOnBufferRelease;
     std::function<void(const TouchEvent&)> mOnTouch;
 
    public:
-    void trackBuffer(uint32_t buf_id) { mKnownBuffers[buf_id] = true; }
-    void untrackBuffer(uint32_t buf_id) { mKnownBuffers.erase(buf_id); }
+    void trackBuffer(uint32_t buf_id) {
+        std::lock_guard<std::mutex> lock(mBufMu);
+        mKnownBuffers[buf_id] = true;
+    }
+    void untrackBuffer(uint32_t buf_id) {
+        std::lock_guard<std::mutex> lock(mBufMu);
+        mKnownBuffers.erase(buf_id);
+    }
 };
 
 }  // namespace hybrisdroid::wl

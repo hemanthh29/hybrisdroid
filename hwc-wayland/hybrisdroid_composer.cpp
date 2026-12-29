@@ -61,8 +61,17 @@ constexpr int32_t kDpiX = 391000;             // ~391 dpi * 1000
 constexpr int32_t kDpiY = 391000;
 
 constexpr const char* kWaylandSocket = "/run/xdg/wayland-0";
+constexpr const char* kInputSocket = "/dev/socket/hybrisdroid_input";
 constexpr int32_t kQtiGrallocMagic = 0x676d736d;  // 'gmsm'
 constexpr int32_t kGrallocUsageHwRender = 0x00000200;
+
+struct __attribute__((packed)) InputPacket {
+    int32_t type;
+    int32_t id;
+    uint32_t time_ms;
+    float x;
+    float y;
+};
 
 static void waitAndCloseFence(int32_t fd) {
     if (fd < 0) return;
@@ -77,9 +86,20 @@ static void waitAndCloseFence(int32_t fd) {
 class HybrisDroidComposerHal final : public ComposerHal {
    public:
     HybrisDroidComposerHal() {
+        mInputFd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        memset(&mInputAddr, 0, sizeof(mInputAddr));
+        mInputAddr.sun_family = AF_UNIX;
+        strncpy(mInputAddr.sun_path, kInputSocket, sizeof(mInputAddr.sun_path) - 1);
+
         mWl.setBufferReleaseCallback([this](uint32_t buf_id) {
             mWl.untrackBuffer(buf_id);
             mWl.destroyBuffer(buf_id);
+        });
+        mWl.setTouchCallback([this](const hybrisdroid::wl::TouchEvent& ev) {
+            if (mInputFd < 0 || ev.type == hybrisdroid::wl::TouchEvent::FRAME) return;
+            InputPacket pkt{static_cast<int32_t>(ev.type), ev.id, ev.time_ms, ev.x, ev.y};
+            ::sendto(mInputFd, &pkt, sizeof(pkt), MSG_DONTWAIT,
+                     reinterpret_cast<const struct sockaddr*>(&mInputAddr), sizeof(mInputAddr));
         });
         connectWayland();
     }
@@ -87,6 +107,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
         stopVsyncThread();
         mWlThreadStop.store(true);
         if (mWlThread.joinable()) mWlThread.join();
+        if (mInputFd >= 0) ::close(mInputFd);
     }
 
     bool hasCapability(hwc2_capability_t /*capability*/) override { return false; }
@@ -458,6 +479,8 @@ class HybrisDroidComposerHal final : public ComposerHal {
     int32_t mPendingAcquireFence = -1;
 
     hybrisdroid::wl::Client mWl;
+    int mInputFd = -1;
+    struct sockaddr_un mInputAddr{};
     std::atomic<bool> mWlThreadStarted{false};
     std::atomic<bool> mWlThreadStop{false};
     std::thread mWlThread;
