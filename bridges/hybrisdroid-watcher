@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Event-driven Android task watcher for HybrisDroid (Chapter 5).
+
+Follows ActivityTaskManager logcat events (0% polling CPU) and notifies
+hybrisdroid-composer over /dev/socket/hybrisdroid_wm whenever a new app
+activity is displayed so each app gets its own Sailfish Wayland card.
+"""
+import re
+import subprocess
+import sys
+
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
+DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
+
+
+def main() -> int:
+    proc = subprocess.Popen(
+        LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+    last_pkg = ""
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            m = DISPLAYED_RE.search(line)
+            if not m:
+                continue
+            pkg = m.group(1)
+            if pkg == last_pkg:
+                continue
+            last_pkg = pkg
+            subprocess.run([WM_BIN, "window", pkg, pkg], check=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        proc.terminate()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

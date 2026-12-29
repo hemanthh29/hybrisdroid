@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Control Sailfish OS Maliit virtual keyboard over its P2P D-Bus socket.
+
+Sailfish Lipstick does not expose zwp_text_input_manager_* on Wayland; instead
+org.maliit.server publishes its peer-to-peer D-Bus socket at
+/org/maliit/server/address (org.maliit.Server.Address.address).
+
+Usage:
+  hybrisdroid-keyboard show
+  hybrisdroid-keyboard hide
+  hybrisdroid-keyboard reset
+"""
+import os
+import sys
+
+try:
+    import dbus
+except ImportError:
+    sys.stderr.write("hybrisdroid-keyboard: python3-dbus not installed\n")
+    raise SystemExit(1)
+
+SESSION_BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
+OBJ_PATH = "/com/meego/inputmethod/uiserver1"
+IFACE = "com.meego.inputmethod.uiserver1"
+
+
+def get_maliit_peer():
+    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS)
+    sbus = dbus.SessionBus()
+    addr_obj = sbus.get_object("org.maliit.server", "/org/maliit/server/address")
+    addr = str(addr_obj.Get("org.maliit.Server.Address", "address",
+                            dbus_interface="org.freedesktop.DBus.Properties"))
+    return dbus.connection.Connection(addr)
+
+
+def main() -> int:
+    if len(sys.argv) != 2 or sys.argv[1] not in ("show", "hide", "reset"):
+        sys.stderr.write("Usage: hybrisdroid-keyboard <show|hide|reset>\n")
+        return 2
+    cmd = sys.argv[1]
+    peer = get_maliit_peer()
+    if cmd == "show":
+        peer.call_blocking(None, OBJ_PATH, IFACE, "activateContext", "", ())
+        peer.call_blocking(None, OBJ_PATH, IFACE, "showInputMethod", "", ())
+    elif cmd == "hide":
+        peer.call_blocking(None, OBJ_PATH, IFACE, "hideInputMethod", "", ())
+    elif cmd == "reset":
+        peer.call_blocking(None, OBJ_PATH, IFACE, "reset", "", ())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
