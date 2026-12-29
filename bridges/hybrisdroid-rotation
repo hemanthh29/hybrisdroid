@@ -24,8 +24,8 @@ LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 ORIENT_TO_ANDROID = {
     4: 0,  # BottomUp   -> Portrait (0)
     3: 2,  # BottomDown -> Reverse portrait (180)
-    1: 1,  # LeftUp     -> Landscape left (90)
-    2: 3,  # RightUp    -> Landscape right (270)
+    1: 3,  # LeftUp     -> Landscape right (270)
+    2: 1,  # RightUp    -> Landscape left (90)
 }
 
 
