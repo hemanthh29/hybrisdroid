@@ -44,7 +44,6 @@ HIDDEN_PACKAGES = {
     "com.android.calculator2",
     "com.android.contacts",
     "com.android.deskclock",
-    "org.lineageos.aperture",
 }
 
 
