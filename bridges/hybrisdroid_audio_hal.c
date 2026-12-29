@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <hardware/audio.h>
@@ -95,6 +96,18 @@ static int out_get_render_position(const struct audio_stream_out* s, uint32_t* d
 static int out_get_next_write_timestamp(const struct audio_stream_out* s, int64_t* ts) {
     (void)s; (void)ts; return -EINVAL;
 }
+static int out_get_presentation_position(const struct audio_stream_out* s, uint64_t* frames,
+                                         struct timespec* timestamp) {
+    if (frames) *frames = ((const struct hd_stream_out*)s)->written_frames;
+    if (timestamp) clock_gettime(CLOCK_MONOTONIC, timestamp);
+    return 0;
+}
+static int out_pause(struct audio_stream_out* s) { (void)s; return 0; }
+static int out_resume(struct audio_stream_out* s) { (void)s; return 0; }
+static int out_flush(struct audio_stream_out* s) { (void)s; return 0; }
+static int out_drain(struct audio_stream_out* s, audio_drain_type_t type) {
+    (void)s; (void)type; return 0;
+}
 
 static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, size_t bytes) {
     struct hd_stream_out* out = (struct hd_stream_out*)stream;
@@ -154,6 +167,11 @@ static int adev_open_output_stream(struct audio_hw_device* dev, audio_io_handle_
     out->stream.write = out_write;
     out->stream.get_render_position = out_get_render_position;
     out->stream.get_next_write_timestamp = out_get_next_write_timestamp;
+    out->stream.get_presentation_position = out_get_presentation_position;
+    out->stream.pause = out_pause;
+    out->stream.resume = out_resume;
+    out->stream.flush = out_flush;
+    out->stream.drain = out_drain;
 
     if (config) {
         config->sample_rate = out->sample_rate;
