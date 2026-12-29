@@ -173,7 +173,7 @@ def main() -> int:
                     "su", "-", "defaultuser", "-c",
                     "PULSE_RUNTIME_PATH=/run/user/100000/pulse "
                     "pacat --raw --format=s16le --rate=48000 --channels=2 "
-                    "--latency-msec=60 --process-time-msec=20 "
+                    "--latency-msec=40 --process-time-msec=15 "
                     "--property=media.name=HybrisDroid",
                 ],
                 stdin=subprocess.PIPE,

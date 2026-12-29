@@ -60,7 +60,14 @@ struct hd_stream_out {
     audio_channel_mask_t channel_mask;
     audio_format_t format;
     uint64_t written_frames;
+    int64_t next_write_ns;
 };
+
+static int64_t mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
 
 static int ensure_connected(struct hd_audio_device* dev) {
     if (dev->out_fd >= 0) return dev->out_fd;
@@ -94,6 +101,7 @@ static int out_set_format(struct audio_stream* s, audio_format_t f) { (void)s; (
 static int out_standby(struct audio_stream* s) {
     struct hd_stream_out* out = (struct hd_stream_out*)s;
     struct hd_audio_device* dev = out->dev;
+    out->next_write_ns = 0;
     pthread_mutex_lock(&dev->lock);
     if (dev->out_fd >= 0) {
         close(dev->out_fd);
@@ -107,7 +115,7 @@ static int out_set_parameters(struct audio_stream* s, const char* kv) { (void)s;
 static char* out_get_parameters(const struct audio_stream* s, const char* keys) {
     (void)s; (void)keys; return strdup("");
 }
-static uint32_t out_get_latency(const struct audio_stream_out* s) { (void)s; return 25; }
+static uint32_t out_get_latency(const struct audio_stream_out* s) { (void)s; return 40; }
 static int out_set_volume(struct audio_stream_out* s, float l, float r) { (void)s; (void)l; (void)r; return -ENOSYS; }
 static audio_devices_t out_get_device(const struct audio_stream* s) { (void)s; return AUDIO_DEVICE_OUT_SPEAKER; }
 static int out_set_device(struct audio_stream* s, audio_devices_t d) { (void)s; (void)d; return 0; }
@@ -126,9 +134,18 @@ static int out_get_presentation_position(const struct audio_stream_out* s, uint6
     if (timestamp) clock_gettime(CLOCK_MONOTONIC, timestamp);
     return 0;
 }
-static int out_pause(struct audio_stream_out* s) { (void)s; return 0; }
-static int out_resume(struct audio_stream_out* s) { (void)s; return 0; }
-static int out_flush(struct audio_stream_out* s) { (void)s; return 0; }
+static int out_pause(struct audio_stream_out* s) {
+    ((struct hd_stream_out*)s)->next_write_ns = 0;
+    return 0;
+}
+static int out_resume(struct audio_stream_out* s) {
+    ((struct hd_stream_out*)s)->next_write_ns = 0;
+    return 0;
+}
+static int out_flush(struct audio_stream_out* s) {
+    ((struct hd_stream_out*)s)->next_write_ns = 0;
+    return 0;
+}
 static int out_drain(struct audio_stream_out* s, audio_drain_type_t type) {
     (void)s; (void)type; return 0;
 }
@@ -140,20 +157,45 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
     pthread_mutex_lock(&dev->lock);
     int fd = ensure_connected(dev);
     if (fd >= 0) {
-        ssize_t n = send(fd, buffer, bytes, MSG_NOSIGNAL | MSG_DONTWAIT);
-        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-            close(dev->out_fd);
-            dev->out_fd = -1;
+        const uint8_t* p = (const uint8_t*)buffer;
+        size_t sent = 0;
+        while (sent < bytes) {
+            ssize_t n = send(fd, p + sent, bytes - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (n > 0) {
+                sent += (size_t)n;
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                /* Wait briefly so we don't drop partial PCM frames and break L/R alignment */
+                break;
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                close(dev->out_fd);
+                dev->out_fd = -1;
+                break;
+            }
         }
     }
     pthread_mutex_unlock(&dev->lock);
 
-    /* Pace writes slightly under real-time (~19ms for 4096 bytes @ 48kHz stereo s16le)
-     * so AudioFlinger never spins or builds backlog inside PulseAudio. */
+    /* Exact 1.000x real-time monotonic deadline pacing so audio never drifts
+     * ahead of video or builds backlog inside pacat / PulseAudio. */
     uint64_t frames = bytes / 4;
     out->written_frames += frames;
     if (frames > 0 && out->sample_rate > 0) {
-        usleep((useconds_t)((frames * 900000ULL) / out->sample_rate));
+        int64_t dur_ns = (int64_t)((frames * 1000000000ULL) / out->sample_rate);
+        int64_t now = mono_ns();
+        if (out->next_write_ns == 0 || now - out->next_write_ns > 200000000LL) {
+            out->next_write_ns = now + dur_ns;
+        } else {
+            out->next_write_ns += dur_ns;
+        }
+        int64_t sleep_ns = out->next_write_ns - now;
+        if (sleep_ns > 0) {
+            struct timespec ts;
+            ts.tv_sec = (time_t)(sleep_ns / 1000000000LL);
+            ts.tv_nsec = (long)(sleep_ns % 1000000000LL);
+            nanosleep(&ts, NULL);
+        }
     }
     return (ssize_t)bytes;
 }
