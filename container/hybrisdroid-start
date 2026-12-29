@@ -52,9 +52,14 @@ for src, dst in [(b"/mnt/host_apex", b"/apex"), (b"/mnt/host_linkerconfig", b"/l
     if libc.mount(src, dst, None, MS_BIND | MS_REC, None) != 0:
         raise SystemExit(f"mount {src!r}->{dst!r} failed: errno={ctypes.get_errno()}")
     libc.mount(None, dst, None, MS_SLAVE | MS_REC, None)
-# Mount cgroup2 inside the container so netd finds its cgroup v2 root
+# Mount cgroup2 inside the container and scope it strictly to the container's own
+# writable subtree (lxc.payload.hybrisdroid) so Android libprocessgroup can create
+# uid_* process groups (unlocking multiprocess WebView) without touching host cgroups.
 if libc.mount(b"none", b"/sys/fs/cgroup", b"cgroup2", 0, None) != 0:
     print(f"hybrisdroid-start: cgroup2 mount warning errno={ctypes.get_errno()}")
+elif os.path.isdir(b"/sys/fs/cgroup/lxc.payload.hybrisdroid"):
+    if libc.mount(b"/sys/fs/cgroup/lxc.payload.hybrisdroid", b"/sys/fs/cgroup", None, MS_BIND, None) != 0:
+        print(f"hybrisdroid-start: cgroup2 subtree bind warning errno={ctypes.get_errno()}")
 # Mount bpffs inside the container for Android 14 netbpfload / ClatCoordinator
 if libc.mount(b"none", b"/sys/fs/bpf", b"bpf", 0, None) != 0:
     print(f"hybrisdroid-start: bpf mount warning errno={ctypes.get_errno()}")
