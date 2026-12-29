@@ -31,7 +31,7 @@ def main() -> int:
         os.remove(sock_path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(sock_path)
-    os.chmod(sock_path, 0o660)
+    os.chmod(sock_path, 0o666)
     srv.listen(4)
     print(f"hybrisdroid-audio: listening on {sock_path}", flush=True)
 
