@@ -6,6 +6,7 @@ on Sailfish's user session bus (/run/user/100000/dbus/user_bus_socket).
 """
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -21,12 +22,12 @@ SESSION_BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
 
 # Parse active NotificationRecords from `dumpsys notification --noredact`
 KEY_RE = re.compile(r"NotificationRecord\([^)]*pkg=([a-zA-Z0-9._-]+)[^)]*key=([^\s)]+)")
-TITLE_RE = re.compile(r"android\.title=String \((.*)\)")
-TEXT_RE = re.compile(r"android\.text=String \((.*)\)")
+TITLE_RE = re.compile(r"android\.title=(?:String|SpannableString|CharSequence)\s*\((.*)\)")
+TEXT_RE = re.compile(r"android\.text=(?:String|SpannableString|CharSequence)\s*\((.*)\)")
 
 
 def send_sailfish_notification(app_name: str, summary: str, body: str) -> None:
-    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS)
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
     bus = dbus.SessionBus()
     obj = bus.get_object("org.freedesktop.Notifications", "/org/freedesktop/Notifications")
     iface = dbus.Interface(obj, "org.freedesktop.Notifications")
@@ -89,11 +90,17 @@ def main() -> int:
                 if key in seen:
                     continue
                 seen.add(key)
-                subprocess.run(
-                    ["su", "-", "defaultuser", "-c",
-                     f"python3 /home/.hybrisdroid/bin/hybrisdroid-notif --test {subprocess.list2cmdline([title, text])}"],
-                    check=False,
-                )
+                app_label = pkg.rsplit(".", 1)[-1].capitalize()
+                try:
+                    os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
+                    send_sailfish_notification(app_label, title, text)
+                except Exception:
+                    cmd = (
+                        f"DBUS_SESSION_BUS_ADDRESS={shlex.quote(SESSION_BUS)} "
+                        f"python3 /home/.hybrisdroid/bin/hybrisdroid-notif --test "
+                        f"{shlex.quote(title)} {shlex.quote(text)}"
+                    )
+                    subprocess.run(["su", "-", "defaultuser", "-c", cmd], check=False)
         except Exception:
             pass
         time.sleep(3)

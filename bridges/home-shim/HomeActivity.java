@@ -19,16 +19,19 @@ public class HomeActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Never call finish() on a CATEGORY_HOME activity or Android will
+        // relaunch it in an infinite 100%-CPU loop!
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
         Log.i(TAG, "HOME");
-        moveTaskToBack(true);
-        finish();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         Log.i(TAG, "HOME");
-        moveTaskToBack(true);
-        finish();
     }
 }
