@@ -7,6 +7,7 @@ so Sailfish ohmd/PulseAudio remains authoritative for routing and volume.
 """
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -158,6 +159,16 @@ NATIVE_DAEMON = "/home/.hybrisdroid/bin/hybrisdroid-audio-daemon"
 def main() -> int:
     threading.Thread(target=volume_sync_loop, daemon=True).start()
     if os.path.isfile(NATIVE_DAEMON) and os.access(NATIVE_DAEMON, os.X_OK):
+        child: list[subprocess.Popen | None] = [None]
+
+        def _stop_child(signum, frame):
+            p = child[0]
+            if p is not None and p.poll() is None:
+                p.terminate()
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, _stop_child)
+        signal.signal(signal.SIGINT, _stop_child)
         while True:
             try:
                 out_sock = get_sock_path(REL_SOCK)
@@ -167,7 +178,10 @@ def main() -> int:
                 time.sleep(1.0)
                 continue
             print(f"hybrisdroid-audio: starting native libpulse daemon -> {out_sock}", flush=True)
-            rc = subprocess.call([NATIVE_DAEMON, out_sock, in_sock])
+            proc = subprocess.Popen([NATIVE_DAEMON, out_sock, in_sock])
+            child[0] = proc
+            rc = proc.wait()
+            child[0] = None
             print(f"hybrisdroid-audio: native daemon exited rc={rc}, restarting", flush=True)
             time.sleep(1.0)
     threading.Thread(target=mic_server, daemon=True).start()
