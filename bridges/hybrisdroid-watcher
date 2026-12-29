@@ -187,12 +187,65 @@ def app_sync_watcher(stop_event: threading.Event) -> None:
             subprocess.run([app_sync_bin], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def zygote_orphan_reaper(stop_event: threading.Event) -> None:
+    """Reap orphaned PPID=1 Android app processes if zygote64 ever restarts."""
+    last_zygote = ""
+    while not stop_event.is_set():
+        stop_event.wait(15.0)
+        if stop_event.is_set():
+            break
+        try:
+            zpid = subprocess.check_output(
+                LXC + ["/system/bin/pidof", "zygote64"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            ).strip().split()[0]
+        except Exception:
+            continue
+        if not zpid.isdigit():
+            continue
+        if not last_zygote:
+            last_zygote = zpid
+            continue
+        if zpid == last_zygote:
+            continue
+        old = last_zygote
+        last_zygote = zpid
+        try:
+            ps_out = subprocess.check_output(
+                LXC + ["/system/bin/ps", "-ef"],
+                text=True, stderr=subprocess.DEVNULL, timeout=4,
+            )
+        except Exception:
+            continue
+        to_kill: list[str] = []
+        for line in ps_out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 8:
+                continue
+            uid, pid, ppid, cmd = parts[0], parts[1], parts[2], parts[7]
+            if ppid != "1" or not pid.isdigit():
+                continue
+            if uid.startswith("u0_a") or cmd in ("com.android.settings", "org.hybrisdroid.home"):
+                to_kill.append(pid)
+        if to_kill:
+            subprocess.run(
+                LXC + ["/system/bin/kill", "-9"] + to_kill,
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        print(
+            f"hybrisdroid-watcher: zygote64 restarted ({old} -> {zpid}), "
+            f"reaped {len(to_kill)} orphan app process(es)",
+            flush=True,
+        )
+
+
 def main() -> int:
     stop_event = threading.Event()
     # Note: Android uses its native LatinIME keyboard in v1 (Maliit bridge kept in
     # bridges/hybrisdroid-keyboard as an optional future experiment).
     threading.Thread(target=launch_server, args=(stop_event,), daemon=True).start()
     threading.Thread(target=app_sync_watcher, args=(stop_event,), daemon=True).start()
+    threading.Thread(target=zygote_orphan_reaper, args=(stop_event,), daemon=True).start()
 
     proc = subprocess.Popen(
         LXC + [
