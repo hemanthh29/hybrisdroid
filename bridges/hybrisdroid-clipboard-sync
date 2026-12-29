@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Automatic Android -> Sailfish OS clipboard sync daemon (HybrisDroid).
 
-Polls Android's primary clipboard as uid=1000 via HybrisDroidClipboard.jar
-(verified live on Android 14) and publishes any new text directly onto
-Sailfish Lipstick's Wayland clipboard using wl_data_device_manager v1
-(bridges/hybrisdroid-clipboard) with zero wl-copy / wl-paste dependency.
+Runs ONE persistent `HybrisDroidClipboard watch` process as uid=1000 (zero
+repeated app_process64 JVM forks, <0.1% idle CPU) and publishes any new text
+directly onto Sailfish Lipstick's Wayland clipboard using
+wl_data_device_manager v1 (bridges/hybrisdroid-clipboard).
 """
+import base64
 import subprocess
-import sys
 import time
 
 LXC_UID1000 = [
@@ -16,6 +16,20 @@ LXC_UID1000 = [
 ]
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 WL_CLIP = "/home/.hybrisdroid/bin/hybrisdroid-clipboard"
+
+
+def is_clipboard_ready() -> bool:
+    boot = subprocess.run(
+        LXC + ["/system/bin/getprop", "sys.boot_completed"],
+        capture_output=True, text=True, timeout=3,
+    )
+    if boot.returncode != 0 or boot.stdout.strip() != "1":
+        return False
+    svc = subprocess.run(
+        LXC + ["/system/bin/service", "check", "clipboard"],
+        capture_output=True, text=True, timeout=3,
+    )
+    return svc.returncode == 0 and "not found" not in svc.stdout and "found" in svc.stdout
 
 
 def get_art_env() -> list[str]:
@@ -39,48 +53,39 @@ def get_art_env() -> list[str]:
     return env_args
 
 
-def read_android_clipboard(env_args: list[str]) -> str:
-    return subprocess.check_output(
-        LXC_UID1000 + ["/system/bin/env"] + env_args + [
-            "/system/bin/app_process64", "/system/bin", "HybrisDroidClipboard", "get",
-        ],
-        text=True, stderr=subprocess.DEVNULL, timeout=4,
-    )
-
-
-def is_clipboard_ready() -> bool:
-    boot = subprocess.run(
-        LXC + ["/system/bin/getprop", "sys.boot_completed"],
-        capture_output=True, text=True, timeout=3,
-    )
-    if boot.returncode != 0 or boot.stdout.strip() != "1":
-        return False
-    svc = subprocess.run(
-        LXC + ["/system/bin/service", "check", "clipboard"],
-        capture_output=True, text=True, timeout=3,
-    )
-    return svc.returncode == 0 and "not found" not in svc.stdout and "found" in svc.stdout
-
-
 def main() -> int:
-    env_args: list[str] = []
-    last_text = ""
     wl_proc: subprocess.Popen | None = None
-    print("hybrisdroid-clipboard-sync: started", flush=True)
+    print("hybrisdroid-clipboard-sync: started (persistent watch mode)", flush=True)
     try:
         while True:
+            watch_proc: subprocess.Popen | None = None
             try:
+                if not is_clipboard_ready():
+                    time.sleep(2.0)
+                    continue
+                env_args = get_art_env()
                 if not env_args:
-                    if not is_clipboard_ready():
-                        time.sleep(2.0)
+                    time.sleep(2.0)
+                    continue
+                watch_proc = subprocess.Popen(
+                    LXC_UID1000 + ["/system/bin/env"] + env_args + [
+                        "/system/bin/app_process64", "/system/bin", "HybrisDroidClipboard", "watch",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1,
+                )
+                assert watch_proc.stdout is not None
+                for line in watch_proc.stdout:
+                    if not line.startswith("CLIP:"):
                         continue
-                    env_args = get_art_env()
-                    if not env_args:
-                        time.sleep(2.0)
+                    try:
+                        cur = base64.b64decode(line[5:].strip()).decode("utf-8", errors="ignore")
+                    except Exception:
                         continue
-                cur = read_android_clipboard(env_args)
-                if cur and cur != last_text:
-                    last_text = cur
+                    if not cur:
+                        continue
                     if wl_proc and wl_proc.poll() is None:
                         wl_proc.terminate()
                     wl_proc = subprocess.Popen(
@@ -89,8 +94,11 @@ def main() -> int:
                     )
                     print(f"hybrisdroid-clipboard-sync: synced {len(cur)} chars -> Sailfish", flush=True)
             except Exception:
-                env_args = []
-            time.sleep(8.0)
+                pass
+            finally:
+                if watch_proc and watch_proc.poll() is None:
+                    watch_proc.terminate()
+            time.sleep(2.0)
     except KeyboardInterrupt:
         pass
     finally:

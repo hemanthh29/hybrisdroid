@@ -17,6 +17,7 @@ DISABLED_PACKAGES=(
     com.qualcomm.qti.cne
     com.qualcomm.wfd.service
     com.android.dynsystem
+    com.android.DeviceAsWebcam
     org.lineageos.settings.doze
     com.android.launcher3
     com.android.cellbroadcastreceiver
