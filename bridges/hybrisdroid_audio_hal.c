@@ -111,10 +111,12 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
     }
     pthread_mutex_unlock(&dev->lock);
 
-    /* Pace writes realistically (~21ms for 4096 bytes @ 48kHz stereo s16le) */
+    /* Pace writes realistically (~21ms for 4096 bytes @ 48kHz stereo s16le)
+     * whether connected or not, so AudioFlinger never spins or triggers
+     * TimeCheck SIGABRT in audioserver / android.hardware.audio.service. */
     uint64_t frames = bytes / 4;
     out->written_frames += frames;
-    if (fd < 0 && out->sample_rate > 0) {
+    if (frames > 0 && out->sample_rate > 0) {
         usleep((useconds_t)((frames * 1000000ULL) / out->sample_rate));
     }
     return (ssize_t)bytes;
