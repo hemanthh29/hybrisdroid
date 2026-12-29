@@ -49,7 +49,7 @@ if [ -f /odm/etc/build.prop ]; then
         -e 's/^ro\.odm\.product\.cpu\.abilist=.*/ro.odm.product.cpu.abilist=arm64-v8a/' \
         /odm/etc/build.prop > "$OVL_DIR/odm_build.prop"
 fi
-mkdir -p "$ROOTFS/mnt/expand" "$ROOTFS/mnt/user/0" \
+mkdir -p "$ROOTFS/mnt/expand" "$ROOTFS/mnt/user/0/emulated/0" \
          "$ROOTFS/mnt/installer/0" "$ROOTFS/mnt/androidwritable/0" \
          "$ROOTFS/mnt/runtime/default" "$ROOTFS/mnt/runtime/read" \
          "$ROOTFS/mnt/runtime/write" "$ROOTFS/mnt/runtime/full" \
@@ -188,9 +188,10 @@ lxc.mount.entry = $DATA_DIR data none bind,rw,create=dir 0 0
 # Keep /data/user/0 and /data_mirror/data_ce/null/0 unified with /data/data (stock Android layout)
 # so newly installed APKs never get ENOENT on Context.getFilesDir()/getCacheDir().
 lxc.mount.entry = $DATA_DIR/data data/user/0 none bind,rw,create=dir 0 0
-# Shared storage (/home/defaultuser/android_storage <-> /sdcard & /data/media/0)
+# Shared storage (/home/defaultuser/android_storage <-> /sdcard, /data/media/0 & Zygote /mnt/user/0)
 lxc.mount.entry = $SHARED_STORAGE data/media/0 none bind,rw,create=dir,optional 0 0
 lxc.mount.entry = $SHARED_STORAGE storage/emulated/0 none bind,rw,create=dir,optional 0 0
+lxc.mount.entry = $SHARED_STORAGE mnt/user/0/emulated/0 none bind,rw,create=dir,optional 0 0
 # Android 14 Zygote /data_mirror bind mounts for isolated per-app data dirs
 lxc.mount.entry = $DATA_DIR/user data_mirror/data_ce/null none bind,rw,create=dir 0 0
 lxc.mount.entry = $DATA_DIR/data data_mirror/data_ce/null/0 none bind,rw,create=dir 0 0
