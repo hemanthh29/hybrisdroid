@@ -50,10 +50,10 @@ if [ -f /odm/etc/build.prop ]; then
         /odm/etc/build.prop > "$OVL_DIR/odm_build.prop"
 fi
 mkdir -p "$ROOTFS/mnt/expand" "$ROOTFS/mnt/user/0/emulated/0" \
-         "$ROOTFS/mnt/installer/0" "$ROOTFS/mnt/androidwritable/0" \
+         "$ROOTFS/mnt/installer/0/emulated/0" "$ROOTFS/mnt/androidwritable/0/emulated/0" \
          "$ROOTFS/mnt/runtime/default" "$ROOTFS/mnt/runtime/read" \
          "$ROOTFS/mnt/runtime/write" "$ROOTFS/mnt/runtime/full" \
-         "$ROOTFS/mnt/pass_through/0" "$ROOTFS/storage/emulated/0" \
+         "$ROOTFS/mnt/pass_through/0/emulated/0" "$ROOTFS/storage/emulated/0" \
          "$ROOTFS/data_mirror/data_ce/null" "$ROOTFS/data_mirror/data_de/null" \
          "$ROOTFS/data_mirror/misc_ce/null" "$ROOTFS/data_mirror/misc_de/null" \
          "$ROOTFS/data_mirror/cur_profiles" "$ROOTFS/data_mirror/ref_profiles"
@@ -189,10 +189,13 @@ lxc.mount.entry = $DATA_DIR data none bind,rw,create=dir 0 0
 # Keep /data/user/0 and /data_mirror/data_ce/null/0 unified with /data/data (stock Android layout)
 # so newly installed APKs never get ENOENT on Context.getFilesDir()/getCacheDir().
 lxc.mount.entry = $DATA_DIR/data data/user/0 none bind,rw,create=dir 0 0
-# Shared storage (/home/defaultuser/android_storage <-> /sdcard, /data/media/0 & Zygote /mnt/user/0)
+# Shared storage (/home/defaultuser/android_storage <-> all Android 14 Zygote storage views)
 lxc.mount.entry = $SHARED_STORAGE data/media/0 none bind,rw,create=dir,optional 0 0
 lxc.mount.entry = $SHARED_STORAGE storage/emulated/0 none bind,rw,create=dir,optional 0 0
 lxc.mount.entry = $SHARED_STORAGE mnt/user/0/emulated/0 none bind,rw,create=dir,optional 0 0
+lxc.mount.entry = $SHARED_STORAGE mnt/pass_through/0/emulated/0 none bind,rw,create=dir,optional 0 0
+lxc.mount.entry = $SHARED_STORAGE mnt/installer/0/emulated/0 none bind,rw,create=dir,optional 0 0
+lxc.mount.entry = $SHARED_STORAGE mnt/androidwritable/0/emulated/0 none bind,rw,create=dir,optional 0 0
 # Android 14 Zygote /data_mirror bind mounts for isolated per-app data dirs
 lxc.mount.entry = $DATA_DIR/user data_mirror/data_ce/null none bind,rw,create=dir 0 0
 lxc.mount.entry = $DATA_DIR/data data_mirror/data_ce/null/0 none bind,rw,create=dir 0 0
