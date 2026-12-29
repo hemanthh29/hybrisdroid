@@ -19,7 +19,15 @@ class HybrisDroidDnsResolver final : public ::android::net::BnDnsResolver {
     ::android::binder::Status isAlive(bool* _aidl_return) override { *_aidl_return = true; return ::android::binder::Status::ok(); }
     ::android::binder::Status registerEventListener(const ::android::sp<::android::net::metrics::INetdEventListener>& listener) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status setResolverConfiguration(const ::android::net::ResolverParamsParcel& resolverParams) override { return ::android::binder::Status::ok(); }
-    ::android::binder::Status getResolverInfo(int32_t netId, ::std::vector<::std::string>* servers, ::std::vector<::std::string>* domains, ::std::vector<::std::string>* tlsServers, ::std::vector<int32_t>* params, ::std::vector<int32_t>* stats, ::std::vector<int32_t>* wait_for_pending_req_timeout_count) override { return ::android::binder::Status::ok(); }
+    ::android::binder::Status getResolverInfo(int32_t netId, ::std::vector<::std::string>* servers, ::std::vector<::std::string>* domains, ::std::vector<::std::string>* tlsServers, ::std::vector<int32_t>* params, ::std::vector<int32_t>* stats, ::std::vector<int32_t>* wait_for_pending_req_timeout_count) override {
+        if (servers) *servers = {"1.1.1.1", "8.8.8.8"};
+        if (domains) *domains = {};
+        if (tlsServers) *tlsServers = {};
+        if (params) *params = {5000, 2, 16, 16, 8, 64};
+        if (stats) *stats = {};
+        if (wait_for_pending_req_timeout_count) *wait_for_pending_req_timeout_count = {0};
+        return ::android::binder::Status::ok();
+    }
     ::android::binder::Status startPrefix64Discovery(int32_t netId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status stopPrefix64Discovery(int32_t netId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status getPrefix64(int32_t netId, ::std::string* _aidl_return) override { *_aidl_return = ""; return ::android::binder::Status::ok(); }

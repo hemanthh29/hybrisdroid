@@ -99,8 +99,23 @@ class HybrisDroidNetd final : public ::android::net::BnNetd {
     ::android::binder::Status firewallSetInterfaceRule(const ::std::string& ifName, int32_t firewallRule) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status firewallSetUidRule(int32_t childChain, int32_t uid, int32_t firewallRule) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status firewallEnableChildChain(int32_t childChain, bool enable) override { return ::android::binder::Status::ok(); }
-    ::android::binder::Status interfaceGetList(::std::vector<::std::string>* _aidl_return) override { _aidl_return->clear(); return ::android::binder::Status::ok(); }
-    ::android::binder::Status interfaceGetCfg(const ::std::string& ifName, ::android::net::InterfaceConfigurationParcel* _aidl_return) override { if (_aidl_return) { _aidl_return->ifName = ifName; _aidl_return->ipv4Addr = "192.168.241.2"; _aidl_return->prefixLength = 24; } return ::android::binder::Status::ok(); }
+    ::android::binder::Status interfaceGetList(::std::vector<::std::string>* _aidl_return) override {
+        if (_aidl_return) {
+            _aidl_return->clear();
+            _aidl_return->push_back("eth0");
+        }
+        return ::android::binder::Status::ok();
+    }
+    ::android::binder::Status interfaceGetCfg(const ::std::string& ifName, ::android::net::InterfaceConfigurationParcel* _aidl_return) override {
+        if (_aidl_return) {
+            _aidl_return->ifName = ifName;
+            _aidl_return->hwAddr = "02:48:79:62:72:01";
+            _aidl_return->ipv4Addr = "192.168.241.2";
+            _aidl_return->prefixLength = 24;
+            _aidl_return->flags = {"up", "running", "broadcast", "multicast"};
+        }
+        return ::android::binder::Status::ok();
+    }
     ::android::binder::Status interfaceSetCfg(const ::android::net::InterfaceConfigurationParcel& cfg) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status interfaceSetIPv6PrivacyExtensions(const ::std::string& ifName, bool enable) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status interfaceClearAddrs(const ::std::string& ifName) override { return ::android::binder::Status::ok(); }
