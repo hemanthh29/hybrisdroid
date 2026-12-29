@@ -101,29 +101,6 @@ public class NotifListenerService extends NotificationListenerService {
         String key = sbn.getKey();
         if (pkg == null || key == null) return;
 
-        Bundle extras = n.extras;
-        CharSequence titleCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TITLE) : null;
-        CharSequence textCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TEXT) : null;
-        if (textCs == null && extras != null) {
-            textCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
-        }
-        if (textCs == null) {
-            textCs = n.tickerText;
-        }
-        String title = titleCs != null ? titleCs.toString().trim() : "";
-        String text = textCs != null ? textCs.toString().trim() : "";
-        if (title.isEmpty() && text.isEmpty()) return;
-
-        String id = KEY_TO_ID.get(key);
-        if (id == null) {
-            id = String.valueOf(NEXT_ID.getAndIncrement());
-            KEY_TO_ID.put(key, id);
-        }
-        PendingIntent openPi = n.fullScreenIntent != null ? n.fullScreenIntent : n.contentIntent;
-        if (openPi != null) {
-            ID_TO_INTENT.put(id, openPi);
-        }
-
         String ch = n.getChannelId();
         boolean hasCallActions = false;
         if (n.actions != null) {
@@ -140,6 +117,31 @@ public class NotifListenerService extends NotificationListenerService {
             || n.fullScreenIntent != null
             || (ch != null && ch.toLowerCase().contains("voip"))
             || hasCallActions;
+
+        Bundle extras = n.extras;
+        CharSequence titleCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TITLE) : null;
+        CharSequence textCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TEXT) : null;
+        if (textCs == null && extras != null) {
+            textCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        }
+        if (textCs == null) {
+            textCs = n.tickerText;
+        }
+        String title = titleCs != null ? titleCs.toString().trim() : "";
+        String text = textCs != null ? textCs.toString().trim() : "";
+        if (!isCall && title.isEmpty() && text.isEmpty()) return;
+        if (isCall && title.isEmpty()) title = "Incoming call";
+
+        String id = KEY_TO_ID.get(key);
+        if (id == null) {
+            id = String.valueOf(NEXT_ID.getAndIncrement());
+            KEY_TO_ID.put(key, id);
+        }
+        PendingIntent openPi = n.fullScreenIntent != null ? n.fullScreenIntent : n.contentIntent;
+        if (openPi != null) {
+            ID_TO_INTENT.put(id, openPi);
+        }
+
         JSONArray actionsJson = new JSONArray();
         if (isCall && n.actions != null) {
             for (int i = 0; i < n.actions.length && i < 3; i++) {
