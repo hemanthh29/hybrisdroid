@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Android App (HybrisDroid)
+Exec=/home/.hybrisdroid/bin/hybrisdroid-install %f
+MimeType=application/vnd.android.package-archive;application/x-apkm;
+NoDisplay=true
+Terminal=false
+Categories=Utility;
