@@ -20,11 +20,12 @@ except ImportError:
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 
 # Sailfish sensorfw PoseData::Orientation -> Android Surface.ROTATION_*
+# (verified live on luigi: 4=BottomUp/upright portrait, 1=LeftUp, 2=RightUp, 3=BottomDown)
 ORIENT_TO_ANDROID = {
-    1: 0,  # TopUp     -> Portrait (0)
-    2: 2,  # TopDown   -> Reverse portrait (180)
-    3: 3,  # LeftUp    -> Landscape right (270)
-    4: 1,  # RightUp   -> Landscape left (90)
+    4: 0,  # BottomUp   -> Portrait (0)
+    3: 2,  # BottomDown -> Reverse portrait (180)
+    1: 1,  # LeftUp     -> Landscape left (90)
+    2: 3,  # RightUp    -> Landscape right (270)
 }
 
 
