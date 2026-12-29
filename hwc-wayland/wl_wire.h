@@ -208,6 +208,11 @@ class Client {
         return mFrozen;
     }
 
+    bool hasActiveSurface() {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        return (mActiveSurfaceId ? mActiveSurfaceId : mSurfaceId) != 0;
+    }
+
     void setFrozen(bool frozen) {
         std::lock_guard<std::mutex> lock(mSendMu);
         mFrozen = frozen;

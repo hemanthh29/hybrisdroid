@@ -365,7 +365,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
                   target->numInts >= 1 ? ints[0] : 0, width, height, stride, format);
         }
 
-        if (mWl.isFrozen()) {
+        if (mWl.isFrozen() || !mWl.hasActiveSurface()) {
             return Error::NONE;
         }
         uint32_t buf_id = mWl.createAndroidBuffer(
