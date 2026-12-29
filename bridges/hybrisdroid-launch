@@ -31,9 +31,10 @@ def main() -> int:
 
     pkg = cmp_name.split("/", 1)[0]
     subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-nav", "wakeup"], check=False)
+    subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-wm", "freeze"], check=False)
     rc = subprocess.call(LXC + ["/system/bin/am", "start", "-n", cmp_name])
     import time
-    time.sleep(0.15)
+    time.sleep(0.25)
     subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-wm", "raise", pkg, pkg], check=False)
     return rc
 

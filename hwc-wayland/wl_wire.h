@@ -192,9 +192,22 @@ class Client {
 
     // Force Sailfish Lipstick to raise an app card to the foreground by recreating its
     // wl_shell_surface (wl_shell v1 has no activate/raise request). Zero duplicate cards.
+    bool isFrozen() {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        return mFrozen;
+    }
+
+    void setFrozen(bool frozen) {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        mFrozen = frozen;
+    }
+
     uint32_t raiseWindow(const std::string& app_id, const std::string& title) {
         closeWindow(app_id);
-        return ensureWindow(app_id, title);
+        uint32_t s = ensureWindow(app_id, title);
+        std::lock_guard<std::mutex> lock(mSendMu);
+        mFrozen = false;
+        return s;
     }
 
     void closeWindow(const std::string& app_id) {
@@ -284,6 +297,7 @@ class Client {
 
     bool attachAndCommit(uint32_t buf_id, int32_t width, int32_t height) {
         std::lock_guard<std::mutex> lock(mSendMu);
+        if (mFrozen) return false;
         uint32_t target = mActiveSurfaceId ? mActiveSurfaceId : mSurfaceId;
         if (mFd < 0 || !target || !buf_id) return false;
         // wl_surface.attach(buffer, x=0, y=0)
@@ -560,6 +574,7 @@ class Client {
 
     bool mSyncDone = false;
     bool mConfigured = false;
+    bool mFrozen = false;
     std::vector<uint8_t> mInBuf;
     std::mutex mBufMu;
     std::map<uint32_t, bool> mKnownBuffers;

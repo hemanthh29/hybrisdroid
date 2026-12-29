@@ -53,10 +53,11 @@ def launch_server(stop_event: threading.Event) -> None:
                 continue
             pkg = data.split("/", 1)[0]
             subprocess.run([NAV_BIN, "wakeup"], check=False)
-            # Bring the Android task to front FIRST so the composer's onRefresh()
-            # doesn't paint the previous app's frame onto the newly raised card.
+            # Freeze the currently active card BEFORE starting the new Android app so
+            # transition frames can never overwrite the previous app's Sailfish card!
+            subprocess.run([WM_BIN, "freeze"], check=False)
             subprocess.run(LXC + ["/system/bin/am", "start", "-n", data], check=False)
-            time.sleep(0.15)
+            time.sleep(0.25)
             subprocess.run([WM_BIN, "raise", pkg, pkg], check=False)
 
 

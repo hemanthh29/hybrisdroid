@@ -365,6 +365,9 @@ class HybrisDroidComposerHal final : public ComposerHal {
                   target->numInts >= 1 ? ints[0] : 0, width, height, stride, format);
         }
 
+        if (mWl.isFrozen()) {
+            return Error::NONE;
+        }
         uint32_t buf_id = mWl.createAndroidBuffer(
             fds, target->numFds, ints, target->numInts,
             width, height, stride, format, kGrallocUsageHwRender);
@@ -509,7 +512,11 @@ class HybrisDroidComposerHal final : public ComposerHal {
                 buf[n] = '\0';
                 std::string cmd(buf);
                 while (!cmd.empty() && (cmd.back() == '\n' || cmd.back() == '\r')) cmd.pop_back();
-                if (cmd.rfind("WINDOW ", 0) == 0) {
+                if (cmd == "FREEZE") {
+                    mWl.setFrozen(true);
+                } else if (cmd == "UNFREEZE") {
+                    mWl.setFrozen(false);
+                } else if (cmd.rfind("WINDOW ", 0) == 0) {
                     std::string rest = cmd.substr(7);
                     size_t sp = rest.find(' ');
                     std::string app_id = sp == std::string::npos ? rest : rest.substr(0, sp);
