@@ -12,6 +12,7 @@ import android.net.LocalSocketAddress;
 import android.os.SystemClock;
 import android.system.Os;
 import android.system.OsConstants;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 
@@ -33,26 +34,54 @@ public final class HybrisDroidInput {
     private static final int INJECT_MODE_ASYNC = 0;
 
     private static final class Pointer {
-        final int id;
+        final int wlId;
+        final int slot;
         float x;
         float y;
-        Pointer(int id, float x, float y) {
-            this.id = id;
+        Pointer(int wlId, int slot, float x, float y) {
+            this.wlId = wlId;
+            this.slot = slot;
             this.x = x;
             this.y = y;
         }
     }
 
-    private final Object inputManager;
-    private final Method injectMethod;
+    private int allocSlot() {
+        for (int s = 0; s < 16; s++) {
+            boolean used = false;
+            for (Pointer p : active.values()) {
+                if (p.slot == s) { used = true; break; }
+            }
+            if (!used) return s;
+        }
+        return 0;
+    }
+
+    private static final String TAG = "hybrisdroid-input";
+    private Object inputManager;
+    private Method injectMethod;
+    private int eventCount = 0;
     private final LinkedHashMap<Integer, Pointer> active = new LinkedHashMap<>();
     private long downTimeMs = 0;
 
-    private HybrisDroidInput() throws Exception {
-        Class<?> cls = Class.forName("android.hardware.input.InputManagerGlobal");
-        Method getInst = cls.getMethod("getInstance");
-        inputManager = getInst.invoke(null);
-        injectMethod = cls.getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
+    private HybrisDroidInput() {}
+
+    private boolean ensureInputManager() {
+        if (inputManager != null && injectMethod != null) return true;
+        try {
+            Class<?> cls = Class.forName("android.hardware.input.InputManagerGlobal");
+            Method getInst = cls.getMethod("getInstance");
+            Object inst = getInst.invoke(null);
+            if (inst == null) return false;
+            Method inj = cls.getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
+            inputManager = inst;
+            injectMethod = inj;
+            Log.i(TAG, "Connected to InputManagerGlobal");
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "ensureInputManager failed: " + t);
+            return false;
+        }
     }
 
     private void inject(int action, long eventTimeMs, int actionIndex) {
@@ -64,7 +93,7 @@ public final class HybrisDroidInput {
         int i = 0;
         for (Pointer p : active.values()) {
             MotionEvent.PointerProperties pp = new MotionEvent.PointerProperties();
-            pp.id = p.id;
+            pp.id = p.slot; // Android requires pointer ID in [0, 31]; Lipstick sends monotonic IDs!
             pp.toolType = MotionEvent.TOOL_TYPE_FINGER;
             props[i] = pp;
 
@@ -86,10 +115,14 @@ public final class HybrisDroidInput {
                 downTimeMs, eventTimeMs, finalAction, count, props, coords,
                 0 /* metaState */, 0 /* buttonState */, 1.0f /* xPrecision */, 1.0f /* yPrecision */,
                 0 /* deviceId */, 0 /* edgeFlags */, InputDevice.SOURCE_TOUCHSCREEN, 0 /* flags */);
+        if (!ensureInputManager()) return;
         try {
             injectMethod.invoke(inputManager, ev, INJECT_MODE_ASYNC);
+            if (++eventCount <= 5 || eventCount % 100 == 0) {
+                Log.i(TAG, "injected #" + eventCount + " action=" + action + " count=" + count);
+            }
         } catch (Throwable t) {
-            System.err.println("hybrisdroid-input: inject failed: " + t);
+            Log.e(TAG, "inject failed: " + t);
         } finally {
             ev.recycle();
         }
@@ -108,12 +141,13 @@ public final class HybrisDroidInput {
         long now = SystemClock.uptimeMillis();
         switch (type) {
             case TYPE_DOWN: {
+                int slot = allocSlot();
                 if (active.isEmpty()) {
                     downTimeMs = now;
-                    active.put(id, new Pointer(id, x, y));
+                    active.put(id, new Pointer(id, slot, x, y));
                     inject(MotionEvent.ACTION_DOWN, now, 0);
                 } else {
-                    active.put(id, new Pointer(id, x, y));
+                    active.put(id, new Pointer(id, slot, x, y));
                     inject(MotionEvent.ACTION_POINTER_DOWN, now, indexOf(id));
                 }
                 break;
@@ -164,7 +198,7 @@ public final class HybrisDroidInput {
         bindMethod.invoke(null, fd, sockAddr);
         Os.chmod(SOCKET_PATH, 0660);
 
-        System.out.println("hybrisdroid-input: listening on " + SOCKET_PATH);
+        Log.i(TAG, "listening on " + SOCKET_PATH);
         HybrisDroidInput bridge = new HybrisDroidInput();
 
         byte[] raw = new byte[20];

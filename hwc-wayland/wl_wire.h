@@ -376,6 +376,10 @@ class Client {
                 sendMsgLocked(mXdgSurfaceId, 4 /* ack_configure */, {serial});
             }
             mConfigured = true;
+        } else if (oid == mBoundSeat && op == 0 /* capabilities */ && plen >= 4) {
+            uint32_t caps = 0;
+            memcpy(&caps, p, 4);
+            ALOGI("wl_wire: wl_seat.capabilities=0x%x (touch=%d)", caps, (caps & 4) ? 1 : 0);
         } else if (oid == mTouchId && mOnTouch) {
             TouchEvent ev{};
             if (op == 0 /* down */ && plen >= 24) {

@@ -25,7 +25,7 @@ Instead of downloading a duplicate `system.img`/`vendor.img` or running an Andro
 - [x] Chapter 1: Project & environment setup
 - [x] Chapter 2: Isolated LXC container foundation *(verified live: isolated `binderfs`, `0%` packet loss)*
 - [x] Chapter 3: Minimal headless Android 14 boot *(verified live: `sys.boot_completed=1`, `222` services, `235` packages, `296.72 MiB` RAM, `keystore2` at `uid=1017`)*
-- [ ] Chapter 4: Zero-copy graphics bridge (`hwc-wayland`, `android_wlegl v2` + `xdg_wm_base v6`)
+- [x] Chapter 4: Zero-copy graphics bridge *(verified live: Adreno 619 `android_wlegl v2` + `xdg_wm_base v6`, ~58 FPS, `23` FDs, working multi-touch via `HybrisDroidInput`, `0` crashes)*
 - [ ] Chapter 5: Per-app Sailfish windows & covers
 - [ ] Chapter 6: Essential host bridges (audio, notifications, storage, DNS, intents, sensors, optional GNSS)
 - [ ] Chapter 7: Security hardening & isolation audit *(required before third-party APKs)*
