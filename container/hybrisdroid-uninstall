@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Clean uninstaller for HybrisDroid (leaves Sailfish OS 100% untouched).
+# Pass --keep-data to preserve /home/.hybrisdroid/data and /home/defaultuser/android_storage.
+set -euo pipefail
+
+KEEP_DATA=0
+if [ "${1:-}" = "--keep-data" ]; then
+    KEEP_DATA=1
+fi
+
+echo "hybrisdroid-uninstall: stopping host daemons..."
+pkill -f "/home/.hybrisdroid/bin/hybrisdroid-(audio|haptics|notif|rotation|watcher|sensors-feed|clipboard-sync|ctld)" 2>/dev/null || true
+
+echo "hybrisdroid-uninstall: stopping LXC container..."
+lxc-stop -P /home/.hybrisdroid/lxc -n hybrisdroid -k 2>/dev/null || true
+
+echo "hybrisdroid-uninstall: unmounting optional /product overlay..."
+if grep -q " /home/.hybrisdroid/overlay/product_merged " /proc/mounts 2>/dev/null; then
+    umount /home/.hybrisdroid/overlay/product_merged 2>/dev/null || true
+fi
+
+echo "hybrisdroid-uninstall: removing desktop shortcuts and MIME handler..."
+rm -f /home/defaultuser/.local/share/applications/hybrisdroid-*.desktop
+rm -rf /home/defaultuser/.local/share/icons/hybrisdroid
+su - defaultuser -c "update-desktop-database /home/defaultuser/.local/share/applications 2>/dev/null || true" || true
+
+if [ "$KEEP_DATA" -eq 0 ]; then
+    echo "hybrisdroid-uninstall: removing /home/.hybrisdroid..."
+    rm -rf /home/.hybrisdroid
+fi
+
+echo "hybrisdroid-uninstall: done (Sailfish OS host untouched)."
