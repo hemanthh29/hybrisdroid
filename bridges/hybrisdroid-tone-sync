@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Sync active Sailfish OS tones (profiled D-Bus) into HybrisDroid Android 14.
+
+Reads active *.alert.tone values from Sailfish com.nokia.profiled ("general"),
+copies them into /home/defaultuser/android_storage/{Ringtones,Notifications,Alarms,UI},
+scans them into Android MediaProvider, and updates Android's default system URIs
+(ringtone, notification_sound, alarm_alert, lock/unlock/charging sounds).
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+STORAGE_HOST = "/home/defaultuser/android_storage"
+STORAGE_ANDROID = "/storage/emulated/0"
+BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
+
+# Map Sailfish profiled keys -> (Android subfolder, Android target filename)
+ALERT_MAP = {
+    "ringing.alert.tone": ("Ringtones", "sailfish-ringtone"),
+    "sms.alert.tone": ("Notifications", "sailfish-notification"),
+    "clock.alert.tone": ("Alarms", "sailfish-alarm"),
+    "email.alert.tone": ("Notifications", "sailfish-email"),
+    "im.alert.tone": ("Notifications", "sailfish-im"),
+    "calendar.alert.tone": ("Notifications", "sailfish-calendar"),
+}
+
+AMBIENT_UI_DIR = "/usr/share/sounds/jolla-ambient/stereo"
+UI_SOUNDS = {
+    "unlock_sound": "unlock_device.wav",
+    "charging_started_sound": "start_charging.wav",
+    "low_battery_sound": "battery_low.wav",
+}
+
+
+def get_profiled_tones() -> dict[str, str]:
+    out = subprocess.check_output(
+        [
+            "su", "-", "defaultuser", "-c",
+            f"DBUS_SESSION_BUS_ADDRESS={BUS} dbus-send --session --print-reply "
+            "--dest=com.nokia.profiled /com/nokia/profiled "
+            "com.nokia.profiled.get_values string:general",
+        ],
+        text=True,
+        stderr=subprocess.DEVNULL,
+    )
+    tones: dict[str, str] = {}
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        m = re.search(r'string "([^"]+\.alert\.tone)"', line)
+        if m and i + 1 < len(lines):
+            mv = re.search(r'string "([^"]+)"', lines[i + 1])
+            if mv and os.path.isfile(mv.group(1)):
+                tones[m.group(1)] = mv.group(1)
+    return tones
+
+
+def copy_for_android(src: str, subdir: str, stem: str) -> str:
+    ext = os.path.splitext(src)[1] or ".ogg"
+    dst_dir = os.path.join(STORAGE_HOST, subdir)
+    os.makedirs(dst_dir, exist_ok=True)
+    os.chown(dst_dir, 100000, 1023)
+    os.chmod(dst_dir, 0o2775)
+    dst_name = f"{stem}{ext}"
+    dst = os.path.join(dst_dir, dst_name)
+    shutil.copy2(src, dst)
+    os.chown(dst, 100000, 1023)
+    os.chmod(dst, 0o664)
+    return f"{STORAGE_ANDROID}/{subdir}/{dst_name}"
+
+
+def scan_and_set(setting_ns: str, setting_key: str, android_path: str) -> None:
+    subprocess.run(
+        LXC + [
+            "/system/bin/am", "broadcast",
+            "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d", f"file://{android_path}",
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        LXC + ["/system/bin/settings", "put", setting_ns, setting_key, f"file://{android_path}"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def main() -> int:
+    tones = get_profiled_tones()
+    if not tones:
+        print("hybrisdroid-tone-sync: no profiled tones found", file=sys.stderr)
+        return 1
+
+    synced: dict[str, str] = {}
+    for key, (subdir, stem) in ALERT_MAP.items():
+        src = tones.get(key)
+        if not src:
+            continue
+        android_path = copy_for_android(src, subdir, stem)
+        synced[key] = android_path
+        print(f"synced {key} -> {android_path}")
+
+    # Primary system defaults
+    for pkey, skey in [
+        ("ringing.alert.tone", "ringtone"),
+        ("sms.alert.tone", "notification_sound"),
+        ("clock.alert.tone", "alarm_alert"),
+    ]:
+        if pkey in synced:
+            scan_and_set("system", skey, synced[pkey])
+
+    # Sailfish ambient UI sounds
+    for skey, fname in UI_SOUNDS.items():
+        src = os.path.join(AMBIENT_UI_DIR, fname)
+        if os.path.isfile(src):
+            android_path = copy_for_android(src, "Notifications/SailfishUI", os.path.splitext(fname)[0])
+            scan_and_set("global", skey, android_path)
+            print(f"synced ui {skey} -> {android_path}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
