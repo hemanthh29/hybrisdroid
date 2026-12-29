@@ -221,6 +221,32 @@ class Client {
         return s;
     }
 
+    // Drop a window mapping without sending wl_surface.destroy (safe when Lipstick
+    // already tore down the surface via qt_extended_surface.close).
+    void forgetWindow(const std::string& app_id) {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        auto it = mWindows.find(app_id);
+        if (it == mWindows.end()) return;
+        uint32_t surf = it->second.surface_id;
+        uint32_t shell_surf = it->second.shell_surface_id;
+        uint32_t ext_surf = it->second.ext_surface_id;
+        mShellSurfaceIds.erase(shell_surf);
+        if (ext_surf) {
+            mExtSurfaceIds.erase(ext_surf);
+            mExtSurfToApp.erase(ext_surf);
+        }
+        mWindows.erase(it);
+        if (surf == mSurfaceId) {
+            mSurfaceId = 0;
+            mShellSurfaceId = 0;
+        }
+        if (mActiveSurfaceId == surf) {
+            mActiveAppId.clear();
+            mActiveSurfaceId = 0;
+        }
+        ALOGI("wl_wire: forgot closed window app=%s (remaining=%zu)", app_id.c_str(), mWindows.size());
+    }
+
     void closeWindow(const std::string& app_id) {
         std::lock_guard<std::mutex> lock(mSendMu);
         auto it = mWindows.find(app_id);

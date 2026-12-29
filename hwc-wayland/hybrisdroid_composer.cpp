@@ -463,7 +463,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
         if (mWl.isConnected()) return true;
         mWl.setWindowCloseCallback([this](const std::string& app_id) {
             ALOGI("HybrisDroidClose: %s", app_id.c_str());
-            mWl.closeWindow(app_id);
+            mWl.forgetWindow(app_id);
         });
         if (!mWl.connect(kWaylandSocket)) {
             ALOGW("Lipstick socket %s unavailable; staying headless for now", kWaylandSocket);
