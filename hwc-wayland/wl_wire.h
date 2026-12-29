@@ -80,9 +80,9 @@ class Client {
         waitUntil([this]() { return mSyncDone || mFd < 0; }, 3000);
         mSendMu.lock();
 
-        if (!mCompositorId || !mAndroidWleglId || !mXdgWmBaseId) {
-            ALOGE("wl_wire: missing globals compositor=%u wlegl=%u xdg=%u",
-                  mCompositorId, mAndroidWleglId, mXdgWmBaseId);
+        if (!mCompositorId || !mAndroidWleglId || (!mWlShellId && !mXdgWmBaseId)) {
+            ALOGE("wl_wire: missing globals compositor=%u wlegl=%u wl_shell=%u xdg=%u",
+                  mCompositorId, mAndroidWleglId, mWlShellId, mXdgWmBaseId);
             return false;
         }
 
@@ -91,8 +91,6 @@ class Client {
                                             mCompositorVer < 3 ? mCompositorVer : 3);
         mBoundWlegl = bindGlobalLocked(mAndroidWleglId, "android_wlegl",
                                        mWleglVer < 2 ? mWleglVer : 2);
-        mBoundXdg = bindGlobalLocked(mXdgWmBaseId, "xdg_wm_base",
-                                     mXdgVer < 3 ? mXdgVer : 3);
         if (mSeatId) {
             mBoundSeat = bindGlobalLocked(mSeatId, "wl_seat", mSeatVer < 3 ? mSeatVer : 3);
             if (mBoundSeat) {
@@ -101,22 +99,33 @@ class Client {
             }
         }
 
-        // Create wl_surface + xdg_surface + xdg_toplevel
+        // Create wl_surface
         mSurfaceId = allocIdLocked();
         sendMsgLocked(mBoundCompositor, 0 /* create_surface */, {mSurfaceId});
 
-        mXdgSurfaceId = allocIdLocked();
-        sendMsgLocked(mBoundXdg, 2 /* get_xdg_surface */, {mXdgSurfaceId, mSurfaceId});
-
-        mXdgToplevelId = allocIdLocked();
-        sendMsgLocked(mXdgSurfaceId, 1 /* get_toplevel */, {mXdgToplevelId});
-
-        sendStringLocked(mXdgToplevelId, 2 /* set_title */, "HybrisDroid");
-        sendStringLocked(mXdgToplevelId, 3 /* set_app_id */, "org.hybrisdroid.runtime");
-        // Request fullscreen (xdg_toplevel.set_fullscreen, op 11, output=null)
-        sendMsgLocked(mXdgToplevelId, 11 /* set_fullscreen */, {0});
-        // Initial empty commit to elicit xdg_surface.configure
-        sendMsgLocked(mSurfaceId, 6 /* commit */, {});
+        // Prefer wl_shell v1 on Sailfish Lipstick (uses WindowWrapper.qml -> true 0,0 edge-to-edge
+        // without XdgWindowWrapper's topAvoidance shift; keeps Sailfish OS cutout untouched).
+        if (mWlShellId) {
+            mBoundWlShell = bindGlobalLocked(mWlShellId, "wl_shell", 1);
+            mShellSurfaceId = allocIdLocked();
+            sendMsgLocked(mBoundWlShell, 0 /* get_shell_surface */, {mShellSurfaceId, mSurfaceId});
+            sendStringLocked(mShellSurfaceId, 8 /* set_title */, "HybrisDroid");
+            sendStringLocked(mShellSurfaceId, 9 /* set_class */, "org.hybrisdroid.runtime");
+            sendMsgLocked(mShellSurfaceId, 5 /* set_fullscreen */, {0 /* default */, 0 /* hz */, 0 /* output */});
+            mConfigured = true;
+            sendMsgLocked(mSurfaceId, 6 /* commit */, {});
+        } else {
+            mBoundXdg = bindGlobalLocked(mXdgWmBaseId, "xdg_wm_base",
+                                         mXdgVer < 3 ? mXdgVer : 3);
+            mXdgSurfaceId = allocIdLocked();
+            sendMsgLocked(mBoundXdg, 2 /* get_xdg_surface */, {mXdgSurfaceId, mSurfaceId});
+            mXdgToplevelId = allocIdLocked();
+            sendMsgLocked(mXdgSurfaceId, 1 /* get_toplevel */, {mXdgToplevelId});
+            sendStringLocked(mXdgToplevelId, 2 /* set_title */, "HybrisDroid");
+            sendStringLocked(mXdgToplevelId, 3 /* set_app_id */, "org.hybrisdroid.runtime");
+            sendMsgLocked(mXdgToplevelId, 11 /* set_fullscreen */, {0});
+            sendMsgLocked(mSurfaceId, 6 /* commit */, {});
+        }
 
         uint32_t sync2 = allocIdLocked();
         mSyncDone = false;
@@ -360,9 +369,15 @@ class Client {
                 memcpy(&ver, p + 8 + padded, 4);
                 if (iface == "wl_compositor") { mCompositorId = name; mCompositorVer = ver; }
                 else if (iface == "android_wlegl") { mAndroidWleglId = name; mWleglVer = ver; }
+                else if (iface == "wl_shell") { mWlShellId = name; }
                 else if (iface == "xdg_wm_base") { mXdgWmBaseId = name; mXdgVer = ver; }
                 else if (iface == "wl_seat") { mSeatId = name; mSeatVer = ver; }
             }
+        } else if (mShellSurfaceId && oid == mShellSurfaceId && op == 0 /* ping */ && plen >= 4) {
+            uint32_t serial = 0;
+            memcpy(&serial, p, 4);
+            std::lock_guard<std::mutex> lock(mSendMu);
+            sendMsgLocked(mShellSurfaceId, 0 /* pong */, {serial});
         } else if (oid == mBoundXdg && op == 0 /* ping */ && plen >= 4) {
             uint32_t serial = 0;
             memcpy(&serial, p, 4);
@@ -416,7 +431,7 @@ class Client {
             }
         } else if (op == 0 /* wl_buffer.release or wl_callback.done */) {
             if (oid != mRegistryId && oid != mBoundXdg && oid != mXdgSurfaceId &&
-                oid != mXdgToplevelId && oid != mTouchId && oid != 1) {
+                oid != mXdgToplevelId && oid != mShellSurfaceId && oid != mTouchId && oid != 1) {
                 bool isKnown = false;
                 {
                     std::lock_guard<std::mutex> lock(mBufMu);
@@ -437,11 +452,14 @@ class Client {
     uint32_t mRegistryId = 0;
     uint32_t mCompositorId = 0, mCompositorVer = 0;
     uint32_t mAndroidWleglId = 0, mWleglVer = 0;
+    uint32_t mWlShellId = 0;
     uint32_t mXdgWmBaseId = 0, mXdgVer = 0;
     uint32_t mSeatId = 0, mSeatVer = 0;
 
     uint32_t mBoundCompositor = 0;
     uint32_t mBoundWlegl = 0;
+    uint32_t mBoundWlShell = 0;
+    uint32_t mShellSurfaceId = 0;
     uint32_t mBoundXdg = 0;
     uint32_t mBoundSeat = 0;
     uint32_t mTouchId = 0;
