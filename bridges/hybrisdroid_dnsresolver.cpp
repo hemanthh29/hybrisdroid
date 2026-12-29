@@ -186,8 +186,19 @@ void handleDnsClient(int cfd) {
     std::string host = (args[1] == "^") ? "" : args[1];
     std::string service = (args.size() >= 3 && args[2] != "^") ? args[2] : "";
     uint16_t port = service.empty() ? 0 : static_cast<uint16_t>(std::atoi(service.c_str()));
+    int family = (args.size() >= 5) ? std::atoi(args[4].c_str()) : 0;
     int socktype = (args.size() >= 6) ? std::atoi(args[5].c_str()) : 0;
     int proto = (args.size() >= 7) ? std::atoi(args[6].c_str()) : 0;
+
+    // Container bridge is IPv4-only; fail pure AF_INET6 requests immediately so
+    // Chromium/curl never stall waiting on unreachable IPv6 connections.
+    if (family == AF_INET6) {
+        int32_t err = 7;  // EAI_NODATA
+        sendCode(cfd, kResponseOpFailed);
+        sendLenAndData(cfd, sizeof(err), &err);
+        ::close(cfd);
+        return;
+    }
 
     auto addrs = resolveIpv4Udp(host);
     if (addrs.empty()) {
