@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Send fast Android navigation keys over /dev/socket/hybrisdroid_input.
+
+Avoids spawning app_process for `input keyevent` (<1 ms latency).
+Works from either the Sailfish host (via container rootfs path) or inside
+the HybrisDroid container.
+"""
+import os
+import socket
+import struct
+import sys
+
+KEYS = {
+    "back": 4,
+    "home": 3,
+    "recents": 187,
+    "app_switch": 187,
+    "menu": 82,
+    "wakeup": 224,
+    "power": 26,
+}
+
+TYPE_KEY = 5
+CANDIDATES = (
+    "/dev/socket/hybrisdroid_input",
+    "/home/.hybrisdroid/rootfs/dev/socket/hybrisdroid_input",
+)
+
+
+def find_socket() -> str | None:
+    if os.path.exists("/dev/socket/hybrisdroid_input"):
+        return "/dev/socket/hybrisdroid_input"
+    # Read container init PID from LXC and access its mount namespace socket directly
+    import subprocess
+    try:
+        out = subprocess.check_output(
+            ["lxc-info", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "-p", "-H"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if out.isdigit():
+            p = f"/proc/{out}/root/dev/socket/hybrisdroid_input"
+            if os.path.exists(p):
+                return p
+    except Exception:
+        pass
+    return None
+
+
+def main() -> int:
+    if len(sys.argv) != 2 or sys.argv[1].lower() not in KEYS:
+        sys.stderr.write(f"Usage: {sys.argv[0]} <{'|'.join(sorted(KEYS))}>\n")
+        return 2
+    key_name = sys.argv[1].lower()
+    keycode = KEYS[key_name]
+
+    sock_path = find_socket()
+    if not sock_path:
+        sys.stderr.write("hybrisdroid-nav: /dev/socket/hybrisdroid_input not found\n")
+        return 1
+
+    pkt = struct.pack("<iiIff", TYPE_KEY, keycode, 0, 0.0, 0.0)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.sendto(pkt, sock_path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

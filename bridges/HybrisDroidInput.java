@@ -14,6 +14,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 import java.io.File;
@@ -31,6 +32,7 @@ public final class HybrisDroidInput {
     private static final int TYPE_MOTION = 2;
     private static final int TYPE_FRAME = 3;
     private static final int TYPE_CANCEL = 4;
+    private static final int TYPE_KEY = 5;
     private static final int INJECT_MODE_ASYNC = 0;
 
     private static final class Pointer {
@@ -137,9 +139,29 @@ public final class HybrisDroidInput {
         return -1;
     }
 
+    private void injectKey(int keyCode) {
+        if (!ensureInputManager()) return;
+        long now = SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0,
+                0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        KeyEvent up = new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0,
+                0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        try {
+            injectMethod.invoke(inputManager, down, INJECT_MODE_ASYNC);
+            injectMethod.invoke(inputManager, up, INJECT_MODE_ASYNC);
+            Log.i(TAG, "injected keyCode=" + keyCode);
+        } catch (Throwable t) {
+            Log.e(TAG, "injectKey failed: " + t);
+        }
+    }
+
     private void handlePacket(int type, int id, float x, float y) {
         long now = SystemClock.uptimeMillis();
         switch (type) {
+            case TYPE_KEY: {
+                injectKey(id);
+                break;
+            }
             case TYPE_DOWN: {
                 int slot = allocSlot();
                 if (active.isEmpty()) {

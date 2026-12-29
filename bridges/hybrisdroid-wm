@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Control per-app Sailfish Wayland windows in hybrisdroid-composer.
+
+Usage:
+  hybrisdroid-wm window <app_id> [title]
+  hybrisdroid-wm close <app_id>
+"""
+import os
+import socket
+import subprocess
+import sys
+
+
+def find_socket() -> str | None:
+    if os.path.exists("/dev/socket/hybrisdroid_wm"):
+        return "/dev/socket/hybrisdroid_wm"
+    try:
+        out = subprocess.check_output(
+            ["lxc-info", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "-p", "-H"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if out.isdigit():
+            p = f"/proc/{out}/root/dev/socket/hybrisdroid_wm"
+            if os.path.exists(p):
+                return p
+    except Exception:
+        pass
+    return None
+
+
+def main() -> int:
+    if len(sys.argv) < 3 or sys.argv[1] not in ("window", "close"):
+        sys.stderr.write("Usage: hybrisdroid-wm <window|close> <app_id> [title]\n")
+        return 2
+    action = sys.argv[1]
+    app_id = sys.argv[2]
+    if action == "window":
+        title = " ".join(sys.argv[3:]) if len(sys.argv) > 3 else app_id
+        msg = f"WINDOW {app_id} {title}".encode("utf-8")
+    else:
+        msg = f"CLOSE {app_id}".encode("utf-8")
+
+    sock_path = find_socket()
+    if not sock_path:
+        sys.stderr.write("hybrisdroid-wm: /dev/socket/hybrisdroid_wm not found\n")
+        return 1
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.sendto(msg, sock_path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -23,6 +23,7 @@
 #include <map>
 #include <mutex>
 #include <poll.h>
+#include <set>
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -112,6 +113,7 @@ class Client {
             sendStringLocked(mShellSurfaceId, 8 /* set_title */, "HybrisDroid");
             sendStringLocked(mShellSurfaceId, 9 /* set_class */, "org.hybrisdroid.runtime");
             sendMsgLocked(mShellSurfaceId, 5 /* set_fullscreen */, {0 /* default */, 0 /* hz */, 0 /* output */});
+            mShellSurfaceIds.insert(mShellSurfaceId);
             mConfigured = true;
             sendMsgLocked(mSurfaceId, 6 /* commit */, {});
         } else {
@@ -148,6 +150,74 @@ class Client {
     }
 
     bool isConnected() const { return mFd >= 0; }
+
+    // Create (if needed) and activate a dedicated wl_shell window for an Android app package.
+    // Returns the active wl_surface id so subsequent attachAndCommit() frames target this card.
+    uint32_t ensureWindow(const std::string& app_id, const std::string& title) {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        if (mFd < 0 || !mBoundCompositor || !mBoundWlShell) return mSurfaceId;
+        auto it = mWindows.find(app_id);
+        if (it != mWindows.end()) {
+            mActiveSurfaceId = it->second.surface_id;
+            mActiveAppId = app_id;
+            return mActiveSurfaceId;
+        }
+        // Reuse the initial boot surface for the very first real app so no blank orphan card remains.
+        if (mWindows.empty() && mSurfaceId && mShellSurfaceId) {
+            sendStringLocked(mShellSurfaceId, 8 /* set_title */, (title.empty() ? app_id : title).c_str());
+            sendStringLocked(mShellSurfaceId, 9 /* set_class */, app_id.c_str());
+            mWindows[app_id] = Window{mSurfaceId, mShellSurfaceId};
+            mActiveSurfaceId = mSurfaceId;
+            mActiveAppId = app_id;
+            ALOGI("wl_wire: claimed initial window app=%s surface=%u title=%s",
+                  app_id.c_str(), mSurfaceId, title.c_str());
+            return mSurfaceId;
+        }
+        uint32_t surf = allocIdLocked();
+        sendMsgLocked(mBoundCompositor, 0 /* create_surface */, {surf});
+        uint32_t shell_surf = allocIdLocked();
+        sendMsgLocked(mBoundWlShell, 0 /* get_shell_surface */, {shell_surf, surf});
+        sendStringLocked(shell_surf, 8 /* set_title */, (title.empty() ? app_id : title).c_str());
+        sendStringLocked(shell_surf, 9 /* set_class */, app_id.c_str());
+        sendMsgLocked(shell_surf, 5 /* set_fullscreen */, {0, 0, 0});
+        sendMsgLocked(surf, 6 /* commit */, {});
+        mShellSurfaceIds.insert(shell_surf);
+        mWindows[app_id] = Window{surf, shell_surf};
+        mActiveSurfaceId = surf;
+        mActiveAppId = app_id;
+        ALOGI("wl_wire: created per-app window app=%s surface=%u shell=%u title=%s (total=%zu)",
+              app_id.c_str(), surf, shell_surf, title.c_str(), mWindows.size());
+        return surf;
+    }
+
+    void closeWindow(const std::string& app_id) {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        auto it = mWindows.find(app_id);
+        if (it == mWindows.end()) return;
+        uint32_t surf = it->second.surface_id;
+        uint32_t shell_surf = it->second.shell_surface_id;
+        mShellSurfaceIds.erase(shell_surf);
+        mWindows.erase(it);
+        if (mFd >= 0) {
+            // wl_surface.destroy is op 0; wl_shell_surface has no destroy in v1.
+            sendMsgLocked(surf, 0 /* destroy */, {});
+        }
+        if (mActiveSurfaceId == surf) {
+            if (!mWindows.empty()) {
+                mActiveAppId = mWindows.begin()->first;
+                mActiveSurfaceId = mWindows.begin()->second.surface_id;
+            } else {
+                mActiveAppId.clear();
+                mActiveSurfaceId = 0;
+            }
+        }
+        ALOGI("wl_wire: closed window app=%s (remaining=%zu)", app_id.c_str(), mWindows.size());
+    }
+
+    std::string activeAppId() {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        return mActiveAppId;
+    }
 
     // Create a zero-copy wl_buffer from a Qualcomm Android native_handle_t.
     // Caller keeps ownership of the FDs inside handle (we dup internally only during send).
@@ -203,16 +273,17 @@ class Client {
 
     bool attachAndCommit(uint32_t buf_id, int32_t width, int32_t height) {
         std::lock_guard<std::mutex> lock(mSendMu);
-        if (mFd < 0 || !mSurfaceId || !buf_id) return false;
+        uint32_t target = mActiveSurfaceId ? mActiveSurfaceId : mSurfaceId;
+        if (mFd < 0 || !target || !buf_id) return false;
         // wl_surface.attach(buffer, x=0, y=0)
-        if (!sendMsgLocked(mSurfaceId, 1, {buf_id, 0, 0})) return false;
+        if (!sendMsgLocked(target, 1, {buf_id, 0, 0})) return false;
         // wl_surface.damage(x=0, y=0, width, height)
-        if (!sendMsgLocked(mSurfaceId, 2,
+        if (!sendMsgLocked(target, 2,
                            {0, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(height)})) {
             return false;
         }
         // wl_surface.commit()
-        return sendMsgLocked(mSurfaceId, 6, {});
+        return sendMsgLocked(target, 6, {});
     }
 
     void dispatch(int timeout_ms) {
@@ -373,11 +444,11 @@ class Client {
                 else if (iface == "xdg_wm_base") { mXdgWmBaseId = name; mXdgVer = ver; }
                 else if (iface == "wl_seat") { mSeatId = name; mSeatVer = ver; }
             }
-        } else if (mShellSurfaceId && oid == mShellSurfaceId && op == 0 /* ping */ && plen >= 4) {
+        } else if (mShellSurfaceIds.count(oid) && op == 0 /* ping */ && plen >= 4) {
             uint32_t serial = 0;
             memcpy(&serial, p, 4);
             std::lock_guard<std::mutex> lock(mSendMu);
-            sendMsgLocked(mShellSurfaceId, 0 /* pong */, {serial});
+            sendMsgLocked(oid, 0 /* pong */, {serial});
         } else if (oid == mBoundXdg && op == 0 /* ping */ && plen >= 4) {
             uint32_t serial = 0;
             memcpy(&serial, p, 4);
@@ -431,7 +502,7 @@ class Client {
             }
         } else if (op == 0 /* wl_buffer.release or wl_callback.done */) {
             if (oid != mRegistryId && oid != mBoundXdg && oid != mXdgSurfaceId &&
-                oid != mXdgToplevelId && oid != mShellSurfaceId && oid != mTouchId && oid != 1) {
+                oid != mXdgToplevelId && !mShellSurfaceIds.count(oid) && oid != mTouchId && oid != 1) {
                 bool isKnown = false;
                 {
                     std::lock_guard<std::mutex> lock(mBufMu);
@@ -466,6 +537,15 @@ class Client {
     uint32_t mSurfaceId = 0;
     uint32_t mXdgSurfaceId = 0;
     uint32_t mXdgToplevelId = 0;
+
+    struct Window {
+        uint32_t surface_id = 0;
+        uint32_t shell_surface_id = 0;
+    };
+    uint32_t mActiveSurfaceId = 0;
+    std::string mActiveAppId;
+    std::map<std::string, Window> mWindows;
+    std::set<uint32_t> mShellSurfaceIds;
 
     bool mSyncDone = false;
     bool mConfigured = false;

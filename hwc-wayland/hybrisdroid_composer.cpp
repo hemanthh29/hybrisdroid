@@ -22,6 +22,7 @@
 #include <poll.h>
 #include <set>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -62,6 +63,7 @@ constexpr int32_t kDpiY = 391000;
 
 constexpr const char* kWaylandSocket = "/run/xdg/wayland-0";
 constexpr const char* kInputSocket = "/dev/socket/hybrisdroid_input";
+constexpr const char* kWmSocket = "/dev/socket/hybrisdroid_wm";
 constexpr int32_t kQtiGrallocMagic = 0x676d736d;  // 'gmsm'
 constexpr int32_t kGrallocUsageHwRender = 0x00000200;
 
@@ -102,11 +104,14 @@ class HybrisDroidComposerHal final : public ComposerHal {
                      reinterpret_cast<const struct sockaddr*>(&mInputAddr), sizeof(mInputAddr));
         });
         connectWayland();
+        startWmControlThread();
     }
     ~HybrisDroidComposerHal() override {
         stopVsyncThread();
         mWlThreadStop.store(true);
+        if (mWmThread.joinable()) mWmThread.join();
         if (mWlThread.joinable()) mWlThread.join();
+        if (mWmFd >= 0) ::close(mWmFd);
         if (mInputFd >= 0) ::close(mInputFd);
     }
 
@@ -478,12 +483,58 @@ class HybrisDroidComposerHal final : public ComposerHal {
     buffer_handle_t mClientTarget = nullptr;
     int32_t mPendingAcquireFence = -1;
 
+    void startWmControlThread() {
+        ::unlink(kWmSocket);
+        mWmFd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (mWmFd < 0) return;
+        struct sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        strncpy(addr.sun_path, kWmSocket, sizeof(addr.sun_path) - 1);
+        if (::bind(mWmFd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+            ALOGE("Failed to bind %s: %s", kWmSocket, strerror(errno));
+            ::close(mWmFd);
+            mWmFd = -1;
+            return;
+        }
+        ::chmod(kWmSocket, 0660);
+        ALOGI("WM control socket listening on %s", kWmSocket);
+        mWmThread = std::thread([this]() {
+            char buf[512];
+            while (!mWlThreadStop.load()) {
+                struct pollfd pfd{mWmFd, POLLIN, 0};
+                int pr = ::poll(&pfd, 1, 200);
+                if (pr <= 0 || !(pfd.revents & POLLIN)) continue;
+                ssize_t n = ::recv(mWmFd, buf, sizeof(buf) - 1, 0);
+                if (n <= 0) continue;
+                buf[n] = '\0';
+                std::string cmd(buf);
+                while (!cmd.empty() && (cmd.back() == '\n' || cmd.back() == '\r')) cmd.pop_back();
+                if (cmd.rfind("WINDOW ", 0) == 0) {
+                    std::string rest = cmd.substr(7);
+                    size_t sp = rest.find(' ');
+                    std::string app_id = sp == std::string::npos ? rest : rest.substr(0, sp);
+                    std::string title = sp == std::string::npos ? app_id : rest.substr(sp + 1);
+                    if (!app_id.empty()) {
+                        mWl.ensureWindow(app_id, title);
+                    }
+                } else if (cmd.rfind("CLOSE ", 0) == 0) {
+                    std::string app_id = cmd.substr(6);
+                    if (!app_id.empty()) {
+                        mWl.closeWindow(app_id);
+                    }
+                }
+            }
+        });
+    }
+
     hybrisdroid::wl::Client mWl;
     int mInputFd = -1;
+    int mWmFd = -1;
     struct sockaddr_un mInputAddr{};
     std::atomic<bool> mWlThreadStarted{false};
     std::atomic<bool> mWlThreadStop{false};
     std::thread mWlThread;
+    std::thread mWmThread;
     std::atomic<uint64_t> mFramesPresented{0};
 
     std::atomic<bool> mVsyncRunning{false};
