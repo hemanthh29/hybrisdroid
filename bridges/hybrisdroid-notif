@@ -27,9 +27,13 @@ LAUNCH_BIN = "/home/.hybrisdroid/bin/hybrisdroid-launch"
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 
 # Parse active NotificationRecords from `dumpsys notification --noredact`
-KEY_RE = re.compile(r"NotificationRecord\([^)]*pkg=([a-zA-Z0-9._-]+)[^)]*key=([^\s)]+)")
+# Note: WhatsApp embeds a literal newline inside base64 tag=/key=, so we match
+# the record header on pkg= and deduplicate by (pkg, when, title, text).
+REC_START_RE = re.compile(r"NotificationRecord\([^:]*:\s*pkg=([a-zA-Z0-9._-]+)")
+WHEN_RE = re.compile(r"^\s*when=(\d+)")
+TICKER_RE = re.compile(r"^\s*tickerText=(.+)")
 TITLE_RE = re.compile(r"android\.title=(?:String|SpannableString|CharSequence)\s*\((.*)\)")
-TEXT_RE = re.compile(r"android\.text=(?:String|SpannableString|CharSequence)\s*\((.*)\)")
+TEXT_RE = re.compile(r"android\.(?:text|bigText)=(?:String|SpannableString|CharSequence)\s*\((.*)\)")
 
 _notif_pkgs: dict[int, str] = {}
 _notif_lock = threading.Lock()
@@ -107,25 +111,48 @@ def poll_android_notifications() -> list[tuple[str, str, str, str]]:
         timeout=5,
     )
     items: list[tuple[str, str, str, str]] = []
-    cur_pkg = cur_key = cur_title = cur_text = ""
+    cur_pkg = cur_when = cur_title = cur_text = cur_ticker = ""
+    is_summary = False
+
+    def flush() -> None:
+        if not cur_pkg or is_summary:
+            return
+        body = cur_text or cur_ticker
+        title = cur_title or cur_pkg.rsplit(".", 1)[-1].capitalize()
+        if title or body:
+            dedup = f"{cur_pkg}|{cur_when}|{title}|{body}"
+            items.append((dedup, cur_pkg, title, body))
+
     for line in out.splitlines():
-        mk = KEY_RE.search(line)
-        if mk:
-            if cur_key and (cur_title or cur_text):
-                items.append((cur_key, cur_pkg, cur_title or cur_pkg, cur_text))
-            cur_pkg, cur_key = mk.group(1), mk.group(2)
-            cur_title = cur_text = ""
+        mr = REC_START_RE.search(line)
+        if mr:
+            flush()
+            cur_pkg = mr.group(1)
+            cur_when = cur_title = cur_text = cur_ticker = ""
+            is_summary = "flags=0x200" in line
             continue
-        if not cur_key:
+        if not cur_pkg:
+            continue
+        if "flags=0x200" in line and "originalFlags=" not in line:
+            is_summary = True
+        mw = WHEN_RE.match(line)
+        if mw and not cur_when:
+            cur_when = mw.group(1)
+            continue
+        mtk = TICKER_RE.match(line)
+        if mtk and not cur_ticker:
+            val = mtk.group(1).strip()
+            if val and val != "null":
+                cur_ticker = val
             continue
         mt = TITLE_RE.search(line)
         if mt and not cur_title:
             cur_title = mt.group(1).strip()
+            continue
         mx = TEXT_RE.search(line)
         if mx and not cur_text:
             cur_text = mx.group(1).strip()
-    if cur_key and (cur_title or cur_text):
-        items.append((cur_key, cur_pkg, cur_title or cur_pkg, cur_text))
+    flush()
     return items
 
 
