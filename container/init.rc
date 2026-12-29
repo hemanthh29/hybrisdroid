@@ -146,6 +146,13 @@ service hybrisdroid_vibrator /data/local/tmp/hybrisdroid-vibrator
     group system
     disabled
 
+service hybrisdroid_c2 /vendor/bin/hw/vendor.qti.media.c2@1.0-service
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class main
+    user root
+    group system camera drmrpc mediadrm
+    disabled
+
 service hybrisdroid_sensors /data/local/tmp/hybrisdroid-sensors
     setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     class core

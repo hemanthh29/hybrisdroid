@@ -117,6 +117,22 @@ if [ -f "$CONTAINER_OVERLAY/cgroup_info/cgroup.rc" ]; then
     chmod 644 "/proc/$PID/root/dev/cgroup_info/cgroup.rc"
 fi
 
+# Expose Qualcomm Venus hardware video decoder/encoder nodes (not exclusive to host)
+if [ -e /dev/video/venus_dec ] || [ -e /dev/video/venus_enc ]; then
+    mkdir -p "/proc/$PID/root/dev/video"
+    for vlink in venus_dec venus_enc; do
+        [ -e "/dev/video/$vlink" ] || continue
+        real="$(readlink -f "/dev/video/$vlink")"
+        base="$(basename "$real")"
+        maj="$(stat -c '%t' "$real")"
+        min="$(stat -c '%T' "$real")"
+        dst="/proc/$PID/root/dev/$base"
+        [ -e "$dst" ] || mknod -m 0660 "$dst" c "$((16#$maj))" "$((16#$min))"
+        chown 1000:1006 "$dst" 2>/dev/null || true
+        ln -sf "../$base" "/proc/$PID/root/dev/video/$vlink"
+    done
+fi
+
 # Populate Android 14 BPF maps inside container using host init_net (for bpf_jit_enable)
 if [ ! -e "/proc/$PID/root/sys/fs/bpf/net_shared/map_clatd_clat_ingress6_map" ] && \
    [ -x "/proc/$PID/root/apex/com.android.tethering/bin/netbpfload" ]; then
