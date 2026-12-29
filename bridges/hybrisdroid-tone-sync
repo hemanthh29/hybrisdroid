@@ -71,7 +71,18 @@ def copy_for_android(src: str, subdir: str, stem: str) -> str:
     return f"{STORAGE_ANDROID}/{subdir}/{dst_name}"
 
 
-def scan_and_set(setting_ns: str, setting_key: str, android_path: str) -> None:
+def scan_and_get_uri(android_path: str) -> str:
+    subprocess.run(
+        LXC + [
+            "/system/bin/content", "call",
+            "--uri", "content://media",
+            "--method", "scan_file",
+            "--arg", android_path,
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     subprocess.run(
         LXC + [
             "/system/bin/am", "broadcast",
@@ -82,12 +93,34 @@ def scan_and_set(setting_ns: str, setting_key: str, android_path: str) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    try:
+        out = subprocess.check_output(
+            LXC + [
+                "/system/bin/content", "query",
+                "--uri", "content://media/external/audio/media",
+                "--projection", "_id:_data",
+                "--where", f"_data='{android_path}'",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        m = re.search(r"_id=(\d+)", out)
+        if m:
+            return f"content://media/external/audio/media/{m.group(1)}"
+    except subprocess.CalledProcessError:
+        pass
+    return f"file://{android_path}"
+
+
+def scan_and_set(setting_ns: str, setting_key: str, android_path: str) -> str:
+    uri = scan_and_get_uri(android_path) if setting_ns == "system" else f"file://{android_path}"
     subprocess.run(
-        LXC + ["/system/bin/settings", "put", setting_ns, setting_key, f"file://{android_path}"],
+        LXC + ["/system/bin/settings", "put", setting_ns, setting_key, uri],
         check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    return uri
 
 
 def main() -> int:

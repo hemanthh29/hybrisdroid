@@ -193,6 +193,18 @@ service hybrisdroid_media /system/bin/mediaserver
     group audio camera inet net_bt net_bt_admin net_bw_acct drmrpc mediadrm
     disabled
 
+service hybrisdroid_mediametrics /system/bin/mediametrics
+    class core
+    user media
+    group media
+    disabled
+
+service hybrisdroid_mediaextractor /system/bin/mediaextractor
+    class core
+    user mediaex
+    group drmrpc mediadrm
+    disabled
+
 service hybrisdroid_audio /vendor/bin/hw/android.hardware.audio.service
     setenv PULSE_RUNTIME_PATH /run/xdg/pulse
     class core
