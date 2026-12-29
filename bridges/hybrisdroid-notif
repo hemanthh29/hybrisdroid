@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Forward Android notifications to Sailfish OS Events view via D-Bus.
+
+Uses standard freedesktop org.freedesktop.Notifications.Notify (susssasa{sv}i)
+on Sailfish's user session bus (/run/user/100000/dbus/user_bus_socket).
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+try:
+    import dbus
+except ImportError:
+    sys.stderr.write("hybrisdroid-notif: python3-dbus not installed\n")
+    raise SystemExit(1)
+
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+SESSION_BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
+
+# Parse active NotificationRecords from `dumpsys notification --noredact`
+KEY_RE = re.compile(r"NotificationRecord\([^)]*pkg=([a-zA-Z0-9._-]+)[^)]*key=([^\s)]+)")
+TITLE_RE = re.compile(r"android\.title=String \((.*)\)")
+TEXT_RE = re.compile(r"android\.text=String \((.*)\)")
+
+
+def send_sailfish_notification(app_name: str, summary: str, body: str) -> None:
+    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS)
+    bus = dbus.SessionBus()
+    obj = bus.get_object("org.freedesktop.Notifications", "/org/freedesktop/Notifications")
+    iface = dbus.Interface(obj, "org.freedesktop.Notifications")
+    iface.Notify(
+        app_name,
+        dbus.UInt32(0),
+        "",
+        summary,
+        body,
+        dbus.Array([], signature="s"),
+        dbus.Dictionary({}, signature="sv"),
+        dbus.Int32(5000),
+    )
+
+
+def poll_android_notifications() -> list[tuple[str, str, str, str]]:
+    out = subprocess.check_output(
+        LXC + ["/system/bin/dumpsys", "notification", "--noredact"],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    )
+    items: list[tuple[str, str, str, str]] = []
+    cur_pkg = cur_key = cur_title = cur_text = ""
+    for line in out.splitlines():
+        mk = KEY_RE.search(line)
+        if mk:
+            if cur_key and (cur_title or cur_text):
+                items.append((cur_key, cur_pkg, cur_title or cur_pkg, cur_text))
+            cur_pkg, cur_key = mk.group(1), mk.group(2)
+            cur_title = cur_text = ""
+            continue
+        if not cur_key:
+            continue
+        mt = TITLE_RE.search(line)
+        if mt and not cur_title:
+            cur_title = mt.group(1).strip()
+        mx = TEXT_RE.search(line)
+        if mx and not cur_text:
+            cur_text = mx.group(1).strip()
+    if cur_key and (cur_title or cur_text):
+        items.append((cur_key, cur_pkg, cur_title or cur_pkg, cur_text))
+    return items
+
+
+def main() -> int:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--test":
+        send_sailfish_notification("HybrisDroid", sys.argv[2], " ".join(sys.argv[3:]))
+        return 0
+    seen: set[str] = set()
+    # Seed initial existing notifications so we don't spam on startup
+    try:
+        for key, *_ in poll_android_notifications():
+            seen.add(key)
+    except Exception:
+        pass
+    while True:
+        try:
+            for key, pkg, title, text in poll_android_notifications():
+                if key in seen:
+                    continue
+                seen.add(key)
+                subprocess.run(
+                    ["su", "-", "defaultuser", "-c",
+                     f"python3 /home/.hybrisdroid/bin/hybrisdroid-notif --test {subprocess.list2cmdline([title, text])}"],
+                    check=False,
+                )
+        except Exception:
+            pass
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

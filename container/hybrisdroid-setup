@@ -77,6 +77,8 @@ mkdir -p "$DATA_DIR/dalvik-cache/arm64" "$DATA_DIR/system/battery-history" "$DAT
 chown -R 1000:1000 "$DATA_DIR/system" "$DATA_DIR/system_ce" "$DATA_DIR/system_de" "$DATA_DIR/anr" \
                    "$DATA_DIR/rollback" "$DATA_DIR/rollback-history" "$DATA_DIR/rollback-observer" \
                    "$DATA_DIR/misc/apexdata/com.android.tethering"
+chown 1000:1000 "$DATA_DIR/app"
+chmod 0771 "$DATA_DIR/app"
 chmod 0775 "$DATA_DIR/system" "$DATA_DIR/anr"
 # Standard Android root symlinks into /system
 ln -sfn system/bin "$ROOTFS/bin"
