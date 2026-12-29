@@ -12,9 +12,11 @@
 
 #define LOG_TAG "hybrisdroid-vold"
 
+#include <mutex>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <android/os/BnVold.h>
+#include <android/os/IVoldListener.h>
 #include <binder/IServiceManager.h>
 #include <binder/IPCThreadState.h>
 #include <binder/ProcessState.h>
@@ -23,11 +25,40 @@
 namespace {
 
 class HybrisDroidVold final : public ::android::os::BnVold {
+   private:
+    std::mutex mMu;
+    ::android::sp<::android::os::IVoldListener> mListener;
+    bool mAnnounced = false;
+
+    void announceEmulatedVolume() {
+        ::android::sp<::android::os::IVoldListener> l;
+        {
+            std::lock_guard<std::mutex> lock(mMu);
+            if (!mListener || mAnnounced) return;
+            l = mListener;
+            mAnnounced = true;
+        }
+        const std::string volId = "emulated;0";
+        l->onVolumeCreated(volId, ::android::os::IVold::VOLUME_TYPE_EMULATED, "", "", 0);
+        l->onVolumePathChanged(volId, "/storage/emulated");
+        l->onVolumeInternalPathChanged(volId, "/data/media");
+        l->onVolumeMetadataChanged(volId, "fuse", "", "Shared Storage");
+        l->onVolumeStateChanged(volId, ::android::os::IVold::VOLUME_STATE_MOUNTED, 0);
+        ALOGI("Announced emulated shared storage volume %s -> /storage/emulated/0", volId.c_str());
+    }
+
    public:
-    ::android::binder::Status setListener(const ::android::sp<::android::os::IVoldListener>& listener) override { return ::android::binder::Status::ok(); }
+    ::android::binder::Status setListener(const ::android::sp<::android::os::IVoldListener>& listener) override {
+        {
+            std::lock_guard<std::mutex> lock(mMu);
+            mListener = listener;
+            mAnnounced = false;
+        }
+        return ::android::binder::Status::ok();
+    }
     ::android::binder::Status abortFuse() override { return ::android::binder::Status::ok(); }
-    ::android::binder::Status monitor() override { return ::android::binder::Status::ok(); }
-    ::android::binder::Status reset() override { return ::android::binder::Status::ok(); }
+    ::android::binder::Status monitor() override { announceEmulatedVolume(); return ::android::binder::Status::ok(); }
+    ::android::binder::Status reset() override { announceEmulatedVolume(); return ::android::binder::Status::ok(); }
     ::android::binder::Status shutdown() override { return ::android::binder::Status::ok(); }
     ::android::binder::Status onUserAdded(int32_t userId, int32_t userSerial, int32_t sharesStorageWithUserId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status onUserRemoved(int32_t userId) override { return ::android::binder::Status::ok(); }
@@ -38,7 +69,19 @@ class HybrisDroidVold final : public ::android::os::BnVold {
     ::android::binder::Status onSecureKeyguardStateChanged(bool isShowing) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status partition(const ::std::string& diskId, int32_t partitionType, int32_t ratio) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status forgetPartition(const ::std::string& partGuid, const ::std::string& fsUuid) override { return ::android::binder::Status::ok(); }
-    ::android::binder::Status mount(const ::std::string& volId, int32_t mountFlags, int32_t mountUserId, const ::android::sp<::android::os::IVoldMountCallback>& callback) override { return ::android::binder::Status::ok(); }
+    ::android::binder::Status mount(const ::std::string& volId, int32_t mountFlags, int32_t mountUserId, const ::android::sp<::android::os::IVoldMountCallback>& callback) override {
+        ::android::sp<::android::os::IVoldListener> l;
+        {
+            std::lock_guard<std::mutex> lock(mMu);
+            l = mListener;
+        }
+        if (l) {
+            l->onVolumePathChanged(volId, "/storage/emulated");
+            l->onVolumeInternalPathChanged(volId, "/data/media");
+            l->onVolumeStateChanged(volId, ::android::os::IVold::VOLUME_STATE_MOUNTED, mountUserId);
+        }
+        return ::android::binder::Status::ok();
+    }
     ::android::binder::Status unmount(const ::std::string& volId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status format(const ::std::string& volId, const ::std::string& fsType) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status benchmark(const ::std::string& volId, const ::android::sp<::android::os::IVoldTaskListener>& listener) override { return ::android::binder::Status::ok(); }
@@ -68,7 +111,10 @@ class HybrisDroidVold final : public ::android::os::BnVold {
     ::android::binder::Status createUserStorageKeys(int32_t userId, bool ephemeral) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status destroyUserStorageKeys(int32_t userId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status setCeStorageProtection(int32_t userId, const ::std::string& secret) override { return ::android::binder::Status::ok(); }
-    ::android::binder::Status getUnlockedUsers(::std::vector<int32_t>* _aidl_return) override { _aidl_return->clear(); return ::android::binder::Status::ok(); }
+    ::android::binder::Status getUnlockedUsers(::std::vector<int32_t>* _aidl_return) override {
+        if (_aidl_return) *_aidl_return = {0};
+        return ::android::binder::Status::ok();
+    }
     ::android::binder::Status unlockCeStorage(int32_t userId, const ::std::string& secret) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status lockCeStorage(int32_t userId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status prepareUserStorage(const ::std::optional<::std::string>& uuid, int32_t userId, int32_t storageFlags) override { return ::android::binder::Status::ok(); }
