@@ -60,8 +60,14 @@ public final class HybrisDroidInput {
     }
 
     private static final String TAG = "hybrisdroid-input";
+    private static final float PANEL_W = 1080.0f;
+    private static final float PANEL_H = 2400.0f;
     private Object inputManager;
     private Method injectMethod;
+    private Object windowManager;
+    private Method getRotationMethod;
+    private int cachedRotation = 0;
+    private long lastRotationCheckMs = 0;
     private int eventCount = 0;
     private final LinkedHashMap<Integer, Pointer> active = new LinkedHashMap<>();
     private long downTimeMs = 0;
@@ -86,9 +92,38 @@ public final class HybrisDroidInput {
         }
     }
 
+    private int getDisplayRotation() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastRotationCheckMs < 200) return cachedRotation;
+        lastRotationCheckMs = now;
+        try {
+            if (windowManager == null || getRotationMethod == null) {
+                Class<?> smCls = Class.forName("android.os.ServiceManager");
+                Object binder = smCls.getMethod("getService", String.class).invoke(null, "window");
+                if (binder == null) return cachedRotation;
+                Class<?> stubCls = Class.forName("android.view.IWindowManager$Stub");
+                windowManager = stubCls.getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
+                if (windowManager == null) return cachedRotation;
+                getRotationMethod = windowManager.getClass().getMethod("getDefaultDisplayRotation");
+            }
+            Object r = getRotationMethod.invoke(windowManager);
+            if (r instanceof Integer) {
+                int rot = (Integer) r;
+                if (rot != cachedRotation) {
+                    cachedRotation = rot;
+                    Log.i(TAG, "display rotation -> " + rot);
+                }
+            }
+        } catch (Throwable t) {
+            // Keep last known rotation on transient lookup failure
+        }
+        return cachedRotation;
+    }
+
     private void inject(int action, long eventTimeMs, int actionIndex) {
         int count = active.size();
         if (count == 0) return;
+        int rot = getDisplayRotation();
 
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
@@ -100,8 +135,24 @@ public final class HybrisDroidInput {
             props[i] = pp;
 
             MotionEvent.PointerCoords pc = new MotionEvent.PointerCoords();
-            pc.x = p.x;
-            pc.y = p.y;
+            switch (rot) {
+                case 1: // ROTATION_90 (top edge on left)
+                    pc.x = p.y;
+                    pc.y = PANEL_W - p.x;
+                    break;
+                case 2: // ROTATION_180 (reverse portrait)
+                    pc.x = PANEL_W - p.x;
+                    pc.y = PANEL_H - p.y;
+                    break;
+                case 3: // ROTATION_270 (top edge on right)
+                    pc.x = PANEL_H - p.y;
+                    pc.y = p.x;
+                    break;
+                default: // ROTATION_0 (portrait)
+                    pc.x = p.x;
+                    pc.y = p.y;
+                    break;
+            }
             pc.pressure = 1.0f;
             pc.size = 1.0f;
             coords[i] = pc;
