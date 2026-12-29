@@ -5,6 +5,7 @@
 #define LOG_TAG "hybrisdroid-dispconfig"
 
 #include <atomic>
+#include <cstring>
 #include <hidl/HidlTransportSupport.h>
 #include <log/log.h>
 #include <vendor/display/config/2.0/IDisplayConfig.h>
@@ -35,12 +36,17 @@ struct DisplayConfigStub final : public IDisplayConfig {
         return Void();
     }
 
-    Return<void> perform(uint64_t /*clientHandle*/, uint32_t /*opCode*/,
+    Return<void> perform(uint64_t /*clientHandle*/, uint32_t opCode,
                          const hidl_vec<uint8_t>& /*inputParams*/,
                          const hidl_vec<hidl_handle>& /*inputHandles*/,
                          perform_cb _hidl_cb) override {
+        // Return a zero-filled 16-byte buffer (safe null-terminated C-string "" for
+        // GetDebugProperty, and safe 0/false for integer/struct out-params).
         hidl_vec<uint8_t> outParams;
+        outParams.resize(16);
+        memset(outParams.data(), 0, outParams.size());
         hidl_vec<hidl_handle> outHandles;
+        ALOGI("perform(opCode=%u) -> ok", opCode);
         _hidl_cb(0, outParams, outHandles);
         return Void();
     }
