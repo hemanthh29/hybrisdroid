@@ -124,4 +124,16 @@ done
 # Provide zygote_secondary symlink if 32-bit abilist is present on the host build.prop
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/ln -sf zygote /dev/socket/zygote_secondary 2>/dev/null || true
 
+# Start zygote automatically (no manual ctl.start zygote needed)
+if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop init.svc.zygote 2>/dev/null || true)" != "running" ]; then
+    lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop ctl.start zygote
+fi
+
+# Start lightweight host bridges cleanly (idempotent)
+for daemon in hybrisdroid-audio hybrisdroid-notif hybrisdroid-watcher; do
+    if [ -x "/home/.hybrisdroid/bin/$daemon" ] && ! pgrep -f "/home/.hybrisdroid/bin/$daemon" >/dev/null 2>&1; then
+        nohup "/home/.hybrisdroid/bin/$daemon" >"/tmp/${daemon}.log" 2>&1 </dev/null &
+    fi
+done
+
 echo "hybrisdroid-start: RUNNING (pid=$PID)"

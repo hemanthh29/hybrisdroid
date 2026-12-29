@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# HybrisDroid Optimization Profile (Chapters 3–6)
+# Disables bare-metal QTI/radio-UI/launcher bloat that burns CPU & RAM inside
+# the headless Sailfish LXC container, and applies panel-native display defaults.
+set -euo pipefail
+
+LXC="lxc-attach -P /home/.hybrisdroid/lxc -n hybrisdroid --"
+DENSITY="${1:-391}"
+
+DISABLED_PACKAGES=(
+    com.android.systemui
+    org.lineageos.setupwizard
+    org.lineageos.audiofx
+    org.codeaurora.ims
+    com.android.bluetooth
+    com.qti.qcc
+    com.qti.dpmserviceapp
+    com.qualcomm.qti.cne
+    com.qualcomm.wfd.service
+    com.android.dynsystem
+    org.lineageos.settings.doze
+    com.android.launcher3
+    com.android.cellbroadcastreceiver
+    com.android.cellbroadcastreceiver.module
+    com.android.stk
+    com.android.nfc
+    com.android.printspooler
+    com.android.bips
+    com.android.dreams.basic
+    com.android.dreams.phototable
+    com.android.wallpaper.livepicker
+)
+
+count=0
+for pkg in "${DISABLED_PACKAGES[@]}"; do
+    if $LXC /system/bin/pm path "$pkg" >/dev/null 2>&1; then
+        $LXC /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+        $LXC /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
+        count=$((count + 1))
+    fi
+done
+
+$LXC /system/bin/wm density "$DENSITY" >/dev/null 2>&1 || true
+$LXC /system/bin/settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
+$LXC /system/bin/settings put global device_provisioned 1 >/dev/null 2>&1 || true
+$LXC /system/bin/settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
+
+echo "hybrisdroid-optimize: disabled $count bloat packages, density=${DENSITY}"
