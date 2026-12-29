@@ -29,14 +29,28 @@
 #include <system/audio.h>
 
 #define AUDIO_SOCK_PATH "/dev/socket/hybrisdroid_audio"
+#define AUDIO_IN_SOCK_PATH "/dev/socket/hybrisdroid_audio_in"
 #define DEFAULT_RATE 48000
 #define DEFAULT_BUFFER_BYTES 4096
+#define DEFAULT_IN_RATE 16000
+#define DEFAULT_IN_BUFFER_BYTES 1280
 
 struct hd_audio_device {
     struct audio_hw_device dev;
     pthread_mutex_t lock;
     int out_fd;
     bool mic_mute;
+};
+
+struct hd_stream_in {
+    struct audio_stream_in stream;
+    struct hd_audio_device* dev;
+    pthread_mutex_t lock;
+    int in_fd;
+    uint32_t sample_rate;
+    audio_channel_mask_t channel_mask;
+    audio_format_t format;
+    uint64_t frames_read;
 };
 
 struct hd_stream_out {
@@ -211,16 +225,165 @@ static char* adev_get_parameters(const struct audio_hw_device* dev, const char* 
     (void)dev; (void)keys; return strdup("");
 }
 static size_t adev_get_input_buffer_size(const struct audio_hw_device* dev, const struct audio_config* cfg) {
-    (void)dev; (void)cfg; return DEFAULT_BUFFER_BYTES;
+    (void)dev; (void)cfg; return DEFAULT_IN_BUFFER_BYTES;
 }
+
+static int ensure_in_connected(struct hd_stream_in* in) {
+    if (in->in_fd >= 0) return in->in_fd;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 200000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, AUDIO_IN_SOCK_PATH, sizeof(addr.sun_path) - 1);
+    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    in->in_fd = fd;
+    ALOGI("Connected to %s", AUDIO_IN_SOCK_PATH);
+    return fd;
+}
+
+static uint32_t in_get_sample_rate(const struct audio_stream* s) {
+    return ((const struct hd_stream_in*)s)->sample_rate;
+}
+static int in_set_sample_rate(struct audio_stream* s, uint32_t r) { (void)s; (void)r; return 0; }
+static size_t in_get_buffer_size(const struct audio_stream* s) { (void)s; return DEFAULT_IN_BUFFER_BYTES; }
+static audio_channel_mask_t in_get_channels(const struct audio_stream* s) {
+    return ((const struct hd_stream_in*)s)->channel_mask;
+}
+static audio_format_t in_get_format(const struct audio_stream* s) {
+    return ((const struct hd_stream_in*)s)->format;
+}
+static int in_set_format(struct audio_stream* s, audio_format_t f) { (void)s; (void)f; return 0; }
+static int in_standby(struct audio_stream* s) {
+    struct hd_stream_in* in = (struct hd_stream_in*)s;
+    pthread_mutex_lock(&in->lock);
+    if (in->in_fd >= 0) {
+        close(in->in_fd);
+        in->in_fd = -1;
+    }
+    pthread_mutex_unlock(&in->lock);
+    return 0;
+}
+static int in_dump(const struct audio_stream* s, int fd) { (void)s; (void)fd; return 0; }
+static int in_set_parameters(struct audio_stream* s, const char* kv) { (void)s; (void)kv; return 0; }
+static char* in_get_parameters(const struct audio_stream* s, const char* keys) {
+    (void)s; (void)keys; return strdup("");
+}
+static audio_devices_t in_get_device(const struct audio_stream* s) { (void)s; return AUDIO_DEVICE_IN_BUILTIN_MIC; }
+static int in_set_device(struct audio_stream* s, audio_devices_t d) { (void)s; (void)d; return 0; }
+static int in_add_audio_effect(const struct audio_stream* s, effect_handle_t e) { (void)s; (void)e; return 0; }
+static int in_remove_audio_effect(const struct audio_stream* s, effect_handle_t e) { (void)s; (void)e; return 0; }
+static int in_set_gain(struct audio_stream_in* s, float gain) { (void)s; (void)gain; return 0; }
+static uint32_t in_get_input_frames_lost(struct audio_stream_in* s) { (void)s; return 0; }
+static int in_get_capture_position(const struct audio_stream_in* s, int64_t* frames, int64_t* time) {
+    struct timespec ts;
+    if (frames) *frames = (int64_t)((const struct hd_stream_in*)s)->frames_read;
+    if (time) {
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        *time = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    }
+    return 0;
+}
+static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t bytes) {
+    struct hd_stream_in* in = (struct hd_stream_in*)stream;
+    uint8_t* dst = (uint8_t*)buffer;
+    size_t got = 0;
+
+    if (in->dev->mic_mute) {
+        memset(dst, 0, bytes);
+        usleep((useconds_t)((bytes / 2) * 1000000ULL / in->sample_rate));
+        in->frames_read += bytes / 2;
+        return (ssize_t)bytes;
+    }
+
+    pthread_mutex_lock(&in->lock);
+    int fd = ensure_in_connected(in);
+    if (fd >= 0) {
+        while (got < bytes) {
+            ssize_t n = recv(fd, dst + got, bytes - got, 0);
+            if (n > 0) {
+                got += (size_t)n;
+            } else if (n == 0) {
+                close(in->in_fd);
+                in->in_fd = -1;
+                break;
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&in->lock);
+
+    if (got < bytes) {
+        memset(dst + got, 0, bytes - got);
+        if (got == 0) {
+            usleep((useconds_t)((bytes / 2) * 1000000ULL / in->sample_rate));
+        }
+    }
+    in->frames_read += bytes / 2;
+    return (ssize_t)bytes;
+}
+
 static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t h,
-                                  audio_devices_t d, struct audio_config* c,
-                                  struct audio_stream_in** s, audio_input_flags_t f,
-                                  const char* a, audio_source_t src) {
-    (void)dev; (void)h; (void)d; (void)c; (void)s; (void)f; (void)a; (void)src; return -ENOSYS;
+                                  audio_devices_t d, struct audio_config* cfg,
+                                  struct audio_stream_in** stream_out, audio_input_flags_t f,
+                                  const char* addr, audio_source_t src) {
+    (void)h; (void)d; (void)f; (void)addr; (void)src;
+    struct hd_stream_in* in = (struct hd_stream_in*)calloc(1, sizeof(*in));
+    if (!in) return -ENOMEM;
+
+    in->dev = (struct hd_audio_device*)dev;
+    pthread_mutex_init(&in->lock, NULL);
+    in->in_fd = -1;
+    /* Always match host `parec --rate=16000 --channels=1`; AudioFlinger resamples if needed. */
+    in->sample_rate = DEFAULT_IN_RATE;
+    in->channel_mask = AUDIO_CHANNEL_IN_MONO;
+    in->format = AUDIO_FORMAT_PCM_16_BIT;
+    if (cfg) {
+        cfg->sample_rate = in->sample_rate;
+        cfg->channel_mask = in->channel_mask;
+        cfg->format = in->format;
+    }
+
+    in->stream.common.get_sample_rate = in_get_sample_rate;
+    in->stream.common.set_sample_rate = in_set_sample_rate;
+    in->stream.common.get_buffer_size = in_get_buffer_size;
+    in->stream.common.get_channels = in_get_channels;
+    in->stream.common.get_format = in_get_format;
+    in->stream.common.set_format = in_set_format;
+    in->stream.common.standby = in_standby;
+    in->stream.common.dump = in_dump;
+    in->stream.common.get_device = in_get_device;
+    in->stream.common.set_device = in_set_device;
+    in->stream.common.set_parameters = in_set_parameters;
+    in->stream.common.get_parameters = in_get_parameters;
+    in->stream.common.add_audio_effect = in_add_audio_effect;
+    in->stream.common.remove_audio_effect = in_remove_audio_effect;
+    in->stream.set_gain = in_set_gain;
+    in->stream.read = in_read;
+    in->stream.get_input_frames_lost = in_get_input_frames_lost;
+    in->stream.get_capture_position = in_get_capture_position;
+
+    *stream_out = &in->stream;
+    ALOGI("Opened input stream: %u Hz mono S16_LE -> %s", in->sample_rate, AUDIO_IN_SOCK_PATH);
+    return 0;
 }
 static void adev_close_input_stream(struct audio_hw_device* dev, struct audio_stream_in* s) {
-    (void)dev; (void)s;
+    (void)dev;
+    if (!s) return;
+    struct hd_stream_in* in = (struct hd_stream_in*)s;
+    if (in->in_fd >= 0) close(in->in_fd);
+    pthread_mutex_destroy(&in->lock);
+    free(in);
 }
 static int adev_dump(const struct audio_hw_device* dev, int fd) { (void)dev; (void)fd; return 0; }
 static int adev_close(hw_device_t* device) {

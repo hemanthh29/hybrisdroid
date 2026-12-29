@@ -13,6 +13,7 @@ import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.Map;
@@ -118,8 +119,26 @@ public class NotifListenerService extends NotificationListenerService {
             id = String.valueOf(NEXT_ID.getAndIncrement());
             KEY_TO_ID.put(key, id);
         }
-        if (n.contentIntent != null) {
-            ID_TO_INTENT.put(id, n.contentIntent);
+        PendingIntent openPi = n.fullScreenIntent != null ? n.fullScreenIntent : n.contentIntent;
+        if (openPi != null) {
+            ID_TO_INTENT.put(id, openPi);
+        }
+
+        boolean isCall = Notification.CATEGORY_CALL.equals(n.category) || n.fullScreenIntent != null;
+        JSONArray actionsJson = new JSONArray();
+        if (isCall && n.actions != null) {
+            for (int i = 0; i < n.actions.length && i < 3; i++) {
+                Notification.Action act = n.actions[i];
+                if (act == null || act.actionIntent == null || act.title == null) continue;
+                String aid = id + "_a" + i;
+                ID_TO_INTENT.put(aid, act.actionIntent);
+                try {
+                    JSONObject ao = new JSONObject();
+                    ao.put("id", aid);
+                    ao.put("title", act.title.toString().trim());
+                    actionsJson.put(ao);
+                } catch (Throwable ignored) {}
+            }
         }
 
         try {
@@ -129,7 +148,11 @@ public class NotifListenerService extends NotificationListenerService {
             obj.put("title", title);
             obj.put("text", text);
             obj.put("when", n.when);
-            obj.put("has_intent", n.contentIntent != null);
+            obj.put("has_intent", openPi != null);
+            obj.put("is_call", isCall);
+            if (actionsJson.length() > 0) {
+                obj.put("actions", actionsJson);
+            }
             Log.i(TAG, "POST " + obj.toString());
         } catch (Throwable t) {
             Log.w(TAG, "POST err: " + t.getMessage());

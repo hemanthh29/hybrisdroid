@@ -9,24 +9,73 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 
 LXC_BASE = "/home/.hybrisdroid/lxc"
 LXC_NAME = "hybrisdroid"
 REL_SOCK = "dev/socket/hybrisdroid_audio"
+REL_IN_SOCK = "dev/socket/hybrisdroid_audio_in"
 
 
-def get_sock_path() -> str:
+def get_sock_path(rel: str = REL_SOCK) -> str:
     pid = subprocess.check_output(
         ["lxc-info", "-P", LXC_BASE, "-n", LXC_NAME, "-p", "-H"],
         text=True,
     ).strip()
     if not pid.isdigit():
         raise RuntimeError("hybrisdroid container is not running")
-    return f"/proc/{pid}/root/{REL_SOCK}"
+    return f"/proc/{pid}/root/{rel}"
+
+
+def mic_server() -> None:
+    sock_path = get_sock_path(REL_IN_SOCK)
+    if os.path.exists(sock_path):
+        os.remove(sock_path)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    os.chmod(sock_path, 0o666)
+    srv.listen(2)
+    print(f"hybrisdroid-audio: mic listening on {sock_path}", flush=True)
+    try:
+        while True:
+            conn, _ = srv.accept()
+            print("hybrisdroid-audio: mic connected <- parec", flush=True)
+            parec = subprocess.Popen(
+                [
+                    "su", "-", "defaultuser", "-c",
+                    "PULSE_RUNTIME_PATH=/run/user/100000/pulse "
+                    "parec -d source.primary_input --raw --format=s16le --rate=16000 --channels=1 "
+                    "--latency-msec=40 --process-time-msec=20 "
+                    "--property=media.name=HybrisDroidMic",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                assert parec.stdout is not None
+                while True:
+                    chunk = parec.stdout.read(1280)
+                    if not chunk:
+                        break
+                    conn.sendall(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                conn.close()
+                parec.terminate()
+                try:
+                    parec.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    parec.kill()
+    finally:
+        srv.close()
+        if os.path.exists(sock_path):
+            os.remove(sock_path)
 
 
 def main() -> int:
-    sock_path = get_sock_path()
+    threading.Thread(target=mic_server, daemon=True).start()
+    sock_path = get_sock_path(REL_SOCK)
     if os.path.exists(sock_path):
         os.remove(sock_path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
