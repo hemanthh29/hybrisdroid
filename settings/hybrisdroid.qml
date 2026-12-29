@@ -6,6 +6,7 @@ Page {
     id: root
 
     property bool running: false
+    property bool cameraAndroid: false
     property bool busy: false
     property string ramText: "—"
     property string ipText: "—"
@@ -26,6 +27,13 @@ Page {
             root.ramText = ram || "—"
             root.ipText = ip || "—"
             root.appCount = apps || 0
+            if (root.running) {
+                ctl.call("GetCameraMode", [], function(enabled) {
+                    root.cameraAndroid = !!enabled
+                })
+            } else {
+                root.cameraAndroid = false
+            }
         }, function(err) {
             root.statusNote = "Control service unavailable"
         })
@@ -86,6 +94,31 @@ Page {
                     } else {
                         runAction("Start", "Starting HybrisDroid...")
                     }
+                }
+            }
+
+            TextSwitch {
+                id: cameraSwitch
+                text: "Android camera access"
+                description: root.cameraAndroid
+                    ? "Assigned to Android (Sailfish Camera paused)"
+                    : "Assigned to Sailfish OS (auto-handoff on Camera launch)"
+                checked: root.cameraAndroid
+                enabled: root.running && !root.busy
+                busy: root.busy
+                onClicked: {
+                    if (root.busy) return
+                    var target = !root.cameraAndroid
+                    root.busy = true
+                    root.statusNote = target ? "Switching camera to Android..." : "Returning camera to Sailfish..."
+                    ctl.call("SetCameraMode", [target], function(ok) {
+                        root.busy = false
+                        root.statusNote = ok ? "Done" : "Camera handoff failed"
+                        refreshTimer.restart()
+                    }, function(err) {
+                        root.busy = false
+                        root.statusNote = "Error: " + err
+                    })
                 }
             }
 

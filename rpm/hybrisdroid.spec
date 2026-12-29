@@ -62,7 +62,13 @@ install -m 0755 bridges/hybrisdroid-app-sync %{buildroot}/home/.hybrisdroid/bin/
 install -m 0755 bridges/hybrisdroid-tone-sync %{buildroot}/home/.hybrisdroid/bin/
 install -m 0755 bridges/hybrisdroid-install %{buildroot}/home/.hybrisdroid/bin/
 install -m 0755 bridges/hybrisdroid-location %{buildroot}/home/.hybrisdroid/bin/
+install -m 0755 bridges/hybrisdroid-camera %{buildroot}/home/.hybrisdroid/bin/
 install -m 0755 bridges/hybrisdroid-security-audit %{buildroot}/home/.hybrisdroid/bin/
+install -d %{buildroot}/home/.hybrisdroid/data/local/tmp
+install -m 0755 bridges/hybrisdroid-display-config %{buildroot}/home/.hybrisdroid/data/local/tmp/
+install -m 0644 bridges/hybrisdroid-home.apk %{buildroot}/home/.hybrisdroid/data/local/tmp/
+install -d %{buildroot}/usr/share/doc/%{name}
+install -m 0644 docs/CAMERA.md %{buildroot}/usr/share/doc/%{name}/
 
 install -m 0644 settings/hybrisdroid.json %{buildroot}/usr/share/jolla-settings/entries/
 install -m 0644 settings/hybrisdroid.qml %{buildroot}/usr/share/jolla-settings/pages/hybrisdroid/
@@ -78,9 +84,11 @@ fi
 
 %files
 /home/.hybrisdroid/bin/*
+/home/.hybrisdroid/data/local/tmp/*
 /home/.hybrisdroid/profiles/*.conf
 /home/.hybrisdroid/hybrisdroid.seccomp
 /etc/xdg/applications/hybrisdroid-installer.desktop
+/usr/share/doc/%{name}/CAMERA.md
 
 %files settings
 /usr/share/jolla-settings/entries/hybrisdroid.json

@@ -81,6 +81,19 @@ def snapshot_current_app(next_pkg: str) -> None:
     subprocess.run([WM_BIN, "snapshot", cur, SNAP_PATH], check=False)
 
 
+CAMERA_BIN = "/home/.hybrisdroid/bin/hybrisdroid-camera"
+CAMERA_PKG = "org.lineageos.aperture"
+
+
+def _camera_handoff(enable: bool) -> None:
+    cmd = "enable" if enable else "disable"
+    print(f"hybrisdroid-watcher: auto camera handoff -> {cmd}", flush=True)
+    subprocess.Popen(
+        [CAMERA_BIN, cmd],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
 def launch_server(stop_event: threading.Event) -> None:
     """Allow defaultuser (Sailfish app grid) to launch Android apps safely."""
     os.makedirs(os.path.dirname(LAUNCH_SOCK), exist_ok=True)
@@ -104,6 +117,8 @@ def launch_server(stop_event: threading.Event) -> None:
             if not CMP_RE.match(data):
                 continue
             pkg = data.split("/", 1)[0]
+            if pkg == CAMERA_PKG:
+                _camera_handoff(True)
             subprocess.run([NAV_BIN, "wakeup"], check=False)
             # Freeze outgoing card and snapshot it to a private wl_shm buffer so
             # SurfaceFlinger recycling its gralloc ION buffers can NEVER overwrite it!
@@ -222,6 +237,8 @@ def main() -> int:
                         active_app_state["pkg"] = ""
                     if last_pkg == pkg:
                         last_pkg = ""
+                    if pkg == CAMERA_PKG:
+                        _camera_handoff(False)
                 continue
             m = DISPLAYED_RE.search(line)
             if not m:
