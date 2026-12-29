@@ -62,7 +62,16 @@ class HybrisDroidVold final : public ::android::os::BnVold {
     ::android::binder::Status shutdown() override { return ::android::binder::Status::ok(); }
     ::android::binder::Status onUserAdded(int32_t userId, int32_t userSerial, int32_t sharesStorageWithUserId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status onUserRemoved(int32_t userId) override { return ::android::binder::Status::ok(); }
-    ::android::binder::Status onUserStarted(int32_t userId) override { return ::android::binder::Status::ok(); }
+    ::android::binder::Status onUserStarted(int32_t userId) override {
+        if (userId == 0) {
+            {
+                std::lock_guard<std::mutex> lock(mMu);
+                mAnnounced = false;
+            }
+            announceEmulatedVolume();
+        }
+        return ::android::binder::Status::ok();
+    }
     ::android::binder::Status onUserStopped(int32_t userId) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status addAppIds(const ::std::vector<::std::string>& packageNames, const ::std::vector<int32_t>& appIds) override { return ::android::binder::Status::ok(); }
     ::android::binder::Status addSandboxIds(const ::std::vector<int32_t>& appIds, const ::std::vector<::std::string>& sandboxIds) override { return ::android::binder::Status::ok(); }
