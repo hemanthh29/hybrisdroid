@@ -228,9 +228,10 @@ class Client {
         auto it = mWindows.find(app_id);
         if (it == mWindows.end()) return;
         uint32_t surf = it->second.surface_id;
-        uint32_t shell_surf = it->second.shell_surface_id;
         uint32_t ext_surf = it->second.ext_surface_id;
-        mShellSurfaceIds.erase(shell_surf);
+        // Keep shell_surface_id in mShellSurfaceIds so we keep replying pong()
+        // if Sailfish Lipstick sends a lingering wl_shell_surface.ping() while
+        // tearing down the closed card (prevents "is not responding" dialogs).
         if (ext_surf) {
             mExtSurfaceIds.erase(ext_surf);
             mExtSurfToApp.erase(ext_surf);
@@ -252,9 +253,10 @@ class Client {
         auto it = mWindows.find(app_id);
         if (it == mWindows.end()) return;
         uint32_t surf = it->second.surface_id;
-        uint32_t shell_surf = it->second.shell_surface_id;
         uint32_t ext_surf = it->second.ext_surface_id;
-        mShellSurfaceIds.erase(shell_surf);
+        // Keep shell_surface_id in mShellSurfaceIds so we keep replying pong()
+        // if Sailfish Lipstick sends a lingering wl_shell_surface.ping() while
+        // tearing down the closed card (prevents "is not responding" dialogs).
         if (ext_surf) {
             mExtSurfaceIds.erase(ext_surf);
             mExtSurfToApp.erase(ext_surf);
