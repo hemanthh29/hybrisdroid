@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
 """Sync launchable Android apps inside HybrisDroid to Sailfish OS .desktop files.
 
+Uses HybrisDroidIcons (app_process64 + PackageManager.getApplicationIcon())
+to export real adaptive vector XML icons (192x192 PNG) and localized app labels
+for every launchable Android app, including third-party APKs.
+
 Creates/updates only files carrying X-HybrisDroid-Package= so Sailfish native
 .desktop entries are never modified or removed.
 """
 import os
-import re
+import shutil
 import subprocess
 import sys
-import zipfile
 
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
 ICON_DIR = "/home/defaultuser/.local/share/icons/hybrisdroid"
+CONTAINER_ICON_DIR = "/data/local/tmp/hybrisdroid_icons"
+HOST_CONTAINER_ICON_DIR = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_icons"
 LAUNCH_BIN = "/home/.hybrisdroid/bin/hybrisdroid-launch"
 DEFAULT_ICON = "icon-launcher-other"
 
-# Packages intentionally skipped on headless Sailfish host
 SKIP_PACKAGES = {
     "com.android.systemui",
     "org.lineageos.setupwizard",
@@ -25,137 +29,92 @@ SKIP_PACKAGES = {
     "org.codeaurora.ims",
 }
 
-FRIENDLY_NAMES = {
-    "com.android.calculator2": "Calculator (Android)",
-    "com.android.contacts": "Contacts (Android)",
-    "com.android.deskclock": "Clock (Android)",
-    "com.android.dialer": "Phone (Android)",
-    "com.android.documentsui": "Files (Android)",
-    "com.android.messaging": "Messages (Android)",
-    "com.android.settings": "Settings (Android)",
-    "org.lineageos.aperture": "Camera (Android)",
-    "org.lineageos.eleven": "Music (Android)",
-    "org.lineageos.etar": "Calendar (Android)",
-    "org.lineageos.glimpse": "Gallery (Android)",
-    "org.lineageos.jelly": "Browser (Android)",
-    "org.lineageos.recorder": "Recorder (Android)",
-}
 
-def friendly_name(pkg: str) -> str:
-    if pkg in FRIENDLY_NAMES:
-        return FRIENDLY_NAMES[pkg]
-    tail = pkg.split(".")[-1]
-    tail = re.sub(r"[^a-zA-Z0-9]+", " ", tail).strip().title() or pkg
-    return f"{tail} (Android)"
-
-
-def query_activities() -> list[tuple[str, str]]:
-    out = subprocess.check_output(
-        LXC + [
-            "/system/bin/pm", "query-activities",
-            "-a", "android.intent.action.MAIN",
-            "-c", "android.intent.category.LAUNCHER",
-            "--brief",
-        ],
-        text=True,
-        stderr=subprocess.DEVNULL,
-    )
-    apps: dict[str, str] = {}
-    for line in out.splitlines():
-        s = line.strip()
-        if "/" not in s or " " in s:
-            continue
-        pkg = s.split("/", 1)[0]
-        if pkg in SKIP_PACKAGES:
-            continue
-        apps.setdefault(pkg, s)
-    return sorted(apps.items())
-
-
-def get_container_pid() -> str | None:
+def run_icon_exporter() -> list[tuple[str, str, str]]:
+    """Run HybrisDroidIcons inside the container and return (pkg, cmp, label)."""
     try:
-        pid = subprocess.check_output(
-            ["lxc-info", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "-p", "-H"],
+        pids = subprocess.check_output(
+            LXC + ["/system/bin/pidof", "app_process64"],
             text=True,
             stderr=subprocess.DEVNULL,
-        ).strip()
-        return pid if pid.isdigit() else None
-    except Exception:
-        return None
+        ).split()
+        if not pids:
+            return []
+        raw_env = subprocess.check_output(
+            LXC + ["/system/bin/cat", f"/proc/{pids[0]}/environ"],
+            text=True,
+            errors="replace",
+            stderr=subprocess.DEVNULL,
+        )
+        env_args = []
+        for item in raw_env.split("\0"):
+            if "=" in item:
+                k, v = item.split("=", 1)
+                if k.startswith(("BOOTCLASSPATH", "DEX2OATBOOTCLASSPATH", "ANDROID_", "LD_PRELOAD")):
+                    env_args.append(f"{k}={v}")
+        env_args.append("CLASSPATH=/data/local/tmp/hybrisdroid-icons.jar")
 
-
-def extract_icon(pkg: str, container_pid: str | None) -> str:
-    """Extract highest-DPI raster launcher PNG from APK when available."""
-    if not container_pid:
-        return DEFAULT_ICON
-    try:
         out = subprocess.check_output(
-            LXC + ["/system/bin/pm", "path", pkg],
+            LXC + ["/system/bin/env"] + env_args + [
+                "/system/bin/app_process64", "/system/bin",
+                "HybrisDroidIcons", CONTAINER_ICON_DIR,
+            ],
             text=True,
             stderr=subprocess.DEVNULL,
-        ).strip()
-    except Exception:
-        return DEFAULT_ICON
-    apk_rel = ""
-    for line in out.splitlines():
-        if line.startswith("package:"):
-            apk_rel = line.split(":", 1)[1].strip().lstrip("/")
-            if apk_rel.endswith("base.apk") or "split_" not in apk_rel:
-                break
-    if not apk_rel:
-        return DEFAULT_ICON
-    host_apk = f"/proc/{container_pid}/root/{apk_rel}"
-    if not os.path.exists(host_apk):
-        return DEFAULT_ICON
-    try:
-        with zipfile.ZipFile(host_apk, "r") as z:
-            candidates = [
-                n for n in z.namelist()
-                if n.endswith(".png") and "mipmap" in n and "ic_launcher" in n
-            ]
-            if not candidates:
-                return DEFAULT_ICON
-            # Prefer highest DPI
-            order = ("xxxhdpi", "xxhdpi", "xhdpi", "hdpi", "mdpi")
-            def score(name: str) -> int:
-                for idx, tag in enumerate(order):
-                    if tag in name:
-                        return idx
-                return len(order)
-            candidates.sort(key=score)
-            best = candidates[0]
-            os.makedirs(ICON_DIR, exist_ok=True)
-            out_path = os.path.join(ICON_DIR, f"{pkg}.png")
-            with z.open(best) as src, open(out_path, "wb") as dst:
-                dst.write(src.read())
-            os.chmod(out_path, 0o644)
-            try:
-                os.chown(out_path, 100000, 100000)
-            except PermissionError:
-                pass
-            return out_path
-    except Exception:
-        return DEFAULT_ICON
+        )
+        results: list[tuple[str, str, str]] = []
+        seen = set()
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                pkg, cmp_name, label = parts[0].strip(), parts[1].strip(), parts[2].strip()
+                if pkg in SKIP_PACKAGES or pkg in seen:
+                    continue
+                seen.add(pkg)
+                results.append((pkg, cmp_name, label or pkg))
+        return sorted(results)
+    except Exception as e:
+        sys.stderr.write(f"hybrisdroid-app-sync: icon exporter failed: {e}\n")
+        return []
 
 
 def main() -> int:
     os.makedirs(DESKTOP_DIR, exist_ok=True)
-    container_pid = get_container_pid()
-    apps = query_activities()
-    active_files = set()
-    extracted = 0
+    os.makedirs(ICON_DIR, exist_ok=True)
+    try:
+        os.chown(ICON_DIR, 100000, 100000)
+    except PermissionError:
+        pass
 
-    for pkg, cmp_name in apps:
+    apps = run_icon_exporter()
+    if not apps:
+        sys.stderr.write("hybrisdroid-app-sync: no apps returned\n")
+        return 1
+
+    active_files = set()
+    icons_copied = 0
+    for pkg, cmp_name, label in apps:
         fname = f"hybrisdroid-{pkg}.desktop"
         path = os.path.join(DESKTOP_DIR, fname)
         active_files.add(fname)
-        icon = extract_icon(pkg, container_pid)
-        if icon != DEFAULT_ICON:
-            extracted += 1
+
+        src_png = os.path.join(HOST_CONTAINER_ICON_DIR, f"{pkg}.png")
+        dst_png = os.path.join(ICON_DIR, f"{pkg}.png")
+        icon = DEFAULT_ICON
+        if os.path.exists(src_png):
+            shutil.copy2(src_png, dst_png)
+            os.chmod(dst_png, 0o644)
+            try:
+                os.chown(dst_png, 100000, 100000)
+            except PermissionError:
+                pass
+            icon = dst_png
+            icons_copied += 1
+
         content = (
             "[Desktop Entry]\n"
             "Type=Application\n"
-            f"Name={friendly_name(pkg)}\n"
+            f"Name={label} (Android)\n"
             f"Icon={icon}\n"
             f"Exec={LAUNCH_BIN} {cmp_name}\n"
             "X-Nemo-Application-Type=no-invoker\n"
@@ -174,7 +133,6 @@ def main() -> int:
             except PermissionError:
                 pass
 
-    # Remove stale HybrisDroid entries only
     removed = 0
     for fname in os.listdir(DESKTOP_DIR):
         if not fname.startswith("hybrisdroid-") or not fname.endswith(".desktop"):
@@ -190,7 +148,7 @@ def main() -> int:
         except OSError:
             pass
 
-    print(f"hybrisdroid-app-sync: synced {len(apps)} apps ({extracted} icons extracted), removed {removed} stale")
+    print(f"hybrisdroid-app-sync: synced {len(apps)} apps ({icons_copied}/13+ real PNG icons), removed {removed} stale")
     return 0
 
 

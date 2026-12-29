@@ -1,20 +1,58 @@
 #!/usr/bin/env python3
-"""Event-driven Android task watcher for HybrisDroid (Chapter 5).
+"""Event-driven Android task watcher & Maliit keyboard auto-sync (Chapter 5).
 
-Follows ActivityTaskManager logcat events (0% polling CPU) and notifies
-hybrisdroid-composer over /dev/socket/hybrisdroid_wm whenever a new app
-activity is displayed so each app gets its own Sailfish Wayland card.
+1. Follows ActivityTaskManager logcat events (0% polling CPU) and notifies
+   hybrisdroid-composer over /dev/socket/hybrisdroid_wm whenever a new app
+   activity is displayed so each app gets its own Sailfish Wayland card.
+2. Monitors Android InputMethodManager text-field focus transitions and
+   shows/hides Sailfish Maliit keyboard automatically over P2P D-Bus.
 """
 import re
 import subprocess
-import sys
+import threading
+import time
 
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
+KBD_BIN = "/home/.hybrisdroid/bin/hybrisdroid-keyboard"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 
 
+def ime_watcher(stop_event: threading.Event) -> None:
+    """Poll Android IME focus state lightly and trigger Maliit on transitions."""
+    was_focused = False
+    while not stop_event.is_set():
+        try:
+            out = subprocess.check_output(
+                LXC + ["/system/bin/dumpsys", "input_method"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            focused = False
+            for line in out.splitlines():
+                if "mInputShown=true" in line:
+                    focused = True
+                    break
+            if focused != was_focused:
+                was_focused = focused
+                action = "show" if focused else "hide"
+                subprocess.run(
+                    ["su", "-", "defaultuser", "-c", f"{KBD_BIN} {action}"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:
+            pass
+        stop_event.wait(0.8)
+
+
 def main() -> int:
+    stop_event = threading.Event()
+    ime_thread = threading.Thread(target=ime_watcher, args=(stop_event,), daemon=True)
+    ime_thread.start()
+
     proc = subprocess.Popen(
         LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I"],
         stdout=subprocess.PIPE,
@@ -37,6 +75,7 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        stop_event.set()
         proc.terminate()
     return 0
 
