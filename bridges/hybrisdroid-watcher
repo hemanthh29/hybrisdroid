@@ -18,9 +18,15 @@ LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
 KBD_BIN = "/home/.hybrisdroid/bin/hybrisdroid-keyboard"
 NAV_BIN = "/home/.hybrisdroid/bin/hybrisdroid-nav"
+DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
 LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
+
+
+def has_desktop_entry(pkg: str) -> bool:
+    """Only launcher apps get their own Sailfish card; dialogs stay on active card."""
+    return os.path.exists(os.path.join(DESKTOP_DIR, f"hybrisdroid-{pkg}.desktop"))
 
 
 def launch_server(stop_event: threading.Event) -> None:
@@ -46,7 +52,7 @@ def launch_server(stop_event: threading.Event) -> None:
             if not CMP_RE.match(data):
                 continue
             pkg = data.split("/", 1)[0]
-            subprocess.run([WM_BIN, "raise", pkg, pkg], check=False)
+            subprocess.run([WM_BIN, "raise", f"hybrisdroid-{pkg}", pkg], check=False)
             subprocess.run([NAV_BIN, "wakeup"], check=False)
             subprocess.run(LXC + ["/system/bin/am", "start", "-n", data], check=False)
 
@@ -103,8 +109,10 @@ def main() -> int:
             pkg = m.group(1)
             if pkg == last_pkg:
                 continue
+            if not has_desktop_entry(pkg):
+                continue
             last_pkg = pkg
-            subprocess.run([WM_BIN, "window", pkg, pkg], check=False)
+            subprocess.run([WM_BIN, "window", f"hybrisdroid-{pkg}", pkg], check=False)
     except KeyboardInterrupt:
         pass
     finally:
