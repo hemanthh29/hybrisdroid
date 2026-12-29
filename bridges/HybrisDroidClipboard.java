@@ -14,7 +14,7 @@ import java.io.FileWriter;
 import java.lang.reflect.Method;
 
 public final class HybrisDroidClipboard {
-    private static final String CALLING_PKG = "com.android.shell";
+    private static final String CALLING_PKG = "android";
     private static final int USER_ID = 0;
 
     private static Object getClipboardService() throws Exception {

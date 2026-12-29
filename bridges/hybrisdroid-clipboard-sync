@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Automatic Android -> Sailfish OS clipboard sync daemon (HybrisDroid).
+
+Polls Android's primary clipboard as uid=1000 via HybrisDroidClipboard.jar
+(verified live on Android 14) and publishes any new text directly onto
+Sailfish Lipstick's Wayland clipboard using wl_data_device_manager v1
+(bridges/hybrisdroid-clipboard) with zero wl-copy / wl-paste dependency.
+"""
+import subprocess
+import sys
+import time
+
+LXC_UID1000 = [
+    "lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid",
+    "-u", "1000", "-g", "1000", "--",
+]
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+WL_CLIP = "/home/.hybrisdroid/bin/hybrisdroid-clipboard"
+
+
+def get_art_env() -> list[str]:
+    pids = subprocess.check_output(
+        LXC + ["/system/bin/pidof", "app_process64"],
+        text=True, stderr=subprocess.DEVNULL,
+    ).split()
+    if not pids:
+        return []
+    raw = subprocess.check_output(
+        LXC + ["/system/bin/cat", f"/proc/{pids[0]}/environ"],
+        text=True, errors="replace", stderr=subprocess.DEVNULL,
+    )
+    env_args = []
+    for item in raw.split("\0"):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            if k.startswith(("BOOTCLASSPATH", "DEX2OATBOOTCLASSPATH", "ANDROID_", "LD_PRELOAD")):
+                env_args.append(f"{k}={v}")
+    env_args.append("CLASSPATH=/data/local/tmp/hybrisdroid-clipboard.jar")
+    return env_args
+
+
+def read_android_clipboard(env_args: list[str]) -> str:
+    return subprocess.check_output(
+        LXC_UID1000 + ["/system/bin/env"] + env_args + [
+            "/system/bin/app_process64", "/system/bin", "HybrisDroidClipboard", "get",
+        ],
+        text=True, stderr=subprocess.DEVNULL, timeout=4,
+    )
+
+
+def main() -> int:
+    env_args: list[str] = []
+    last_text = ""
+    wl_proc: subprocess.Popen | None = None
+    print("hybrisdroid-clipboard-sync: started", flush=True)
+    try:
+        while True:
+            try:
+                if not env_args:
+                    env_args = get_art_env()
+                    if not env_args:
+                        time.sleep(2.0)
+                        continue
+                cur = read_android_clipboard(env_args)
+                if cur and cur != last_text:
+                    last_text = cur
+                    if wl_proc and wl_proc.poll() is None:
+                        wl_proc.terminate()
+                    wl_proc = subprocess.Popen(
+                        [WL_CLIP, "set", cur],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    print(f"hybrisdroid-clipboard-sync: synced {len(cur)} chars -> Sailfish", flush=True)
+            except Exception:
+                env_args = []
+            time.sleep(1.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if wl_proc and wl_proc.poll() is None:
+            wl_proc.terminate()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

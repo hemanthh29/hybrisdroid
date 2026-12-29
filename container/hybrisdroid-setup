@@ -28,6 +28,19 @@ mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
 : > "$OVL_DIR/coldboot_done"
 printf '<permissions/>\n' > "$OVL_DIR/empty_perms.xml"
 printf '<manifest version="1.0" type="device"/>\n' > "$OVL_DIR/empty_manifest.xml"
+cat > "$OVL_DIR/sensors_1_0_manifest.xml" <<'XMLEOF'
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.sensors</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>ISensors</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>
+XMLEOF
 # Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
 # Clear ro.frp.pst so PersistentDataBlockService never touches host raw FRP partition
 # Clear *.abilist32 and restrict *.abilist to arm64-v8a so ZygoteProcess and
@@ -173,6 +186,7 @@ lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.l
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/android.hardware.gnss@2.1-service-qti.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.qti.gnss@4.0-service.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/c2_manifest_vendor.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/sensors_1_0_manifest.xml vendor/etc/vintf/manifest/android.hardware.sensors@2.0-multihal.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /apex mnt/host_apex none rbind,ro,rslave,create=dir 0 0
 lxc.mount.entry = /linkerconfig mnt/host_linkerconfig none rbind,ro,rslave,create=dir 0 0
 lxc.mount.entry = /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so none bind,ro,create=file,optional 0 0
