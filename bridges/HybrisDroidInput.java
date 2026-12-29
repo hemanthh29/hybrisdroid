@@ -9,6 +9,8 @@
  */
 
 import android.net.LocalSocketAddress;
+import android.os.DeadObjectException;
+import android.os.IBinder;
 import android.os.SystemClock;
 import android.system.Os;
 import android.system.OsConstants;
@@ -62,8 +64,10 @@ public final class HybrisDroidInput {
     private static final String TAG = "hybrisdroid-input";
     private static final float PANEL_W = 1080.0f;
     private static final float PANEL_H = 2400.0f;
+    private IBinder inputBinder;
     private Object inputManager;
     private Method injectMethod;
+    private IBinder wmBinder;
     private Object windowManager;
     private Method getRotationMethod;
     private int cachedRotation = 0;
@@ -75,21 +79,63 @@ public final class HybrisDroidInput {
     private HybrisDroidInput() {}
 
     private boolean ensureInputManager() {
-        if (inputManager != null && injectMethod != null) return true;
+        if (inputManager != null && injectMethod != null && inputBinder != null && inputBinder.isBinderAlive()) {
+            return true;
+        }
+        inputBinder = null;
+        inputManager = null;
+        injectMethod = null;
         try {
-            Class<?> cls = Class.forName("android.hardware.input.InputManagerGlobal");
-            Method getInst = cls.getMethod("getInstance");
-            Object inst = getInst.invoke(null);
-            if (inst == null) return false;
-            Method inj = cls.getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
-            inputManager = inst;
+            Class<?> smCls = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) smCls.getMethod("getService", String.class).invoke(null, "input");
+            if (binder == null || !binder.isBinderAlive()) return false;
+            Class<?> stubCls = Class.forName("android.hardware.input.IInputManager$Stub");
+            Object im = stubCls.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            if (im == null) return false;
+            Method inj = im.getClass().getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
+            inputBinder = binder;
+            inputManager = im;
             injectMethod = inj;
-            Log.i(TAG, "Connected to InputManagerGlobal");
+            Log.i(TAG, "Connected to IInputManager service");
             return true;
         } catch (Throwable t) {
-            Log.e(TAG, "ensureInputManager failed: " + t);
+            Throwable cause = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
+                    ? t.getCause() : t;
+            Log.e(TAG, "ensureInputManager failed: " + cause);
             return false;
         }
+    }
+
+    private static boolean isDeadBinder(Throwable t) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof DeadObjectException) return true;
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private boolean invokeInject(android.view.InputEvent ev, String label) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (!ensureInputManager()) return false;
+            try {
+                injectMethod.invoke(inputManager, ev, INJECT_MODE_ASYNC);
+                return true;
+            } catch (Throwable t) {
+                Throwable cause = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
+                        ? t.getCause() : t;
+                if (attempt == 0 && (isDeadBinder(t) || inputBinder == null || !inputBinder.isBinderAlive())) {
+                    Log.w(TAG, label + " binder died (" + cause + "), reconnecting");
+                    inputBinder = null;
+                    inputManager = null;
+                    injectMethod = null;
+                    continue;
+                }
+                Log.e(TAG, label + " failed: " + cause);
+                return false;
+            }
+        }
+        return false;
     }
 
     private int getDisplayRotation() {
@@ -97,13 +143,17 @@ public final class HybrisDroidInput {
         if (now - lastRotationCheckMs < 200) return cachedRotation;
         lastRotationCheckMs = now;
         try {
-            if (windowManager == null || getRotationMethod == null) {
+            if (windowManager == null || getRotationMethod == null || wmBinder == null || !wmBinder.isBinderAlive()) {
+                wmBinder = null;
+                windowManager = null;
+                getRotationMethod = null;
                 Class<?> smCls = Class.forName("android.os.ServiceManager");
-                Object binder = smCls.getMethod("getService", String.class).invoke(null, "window");
-                if (binder == null) return cachedRotation;
+                IBinder binder = (IBinder) smCls.getMethod("getService", String.class).invoke(null, "window");
+                if (binder == null || !binder.isBinderAlive()) return cachedRotation;
                 Class<?> stubCls = Class.forName("android.view.IWindowManager$Stub");
-                windowManager = stubCls.getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
+                windowManager = stubCls.getMethod("asInterface", IBinder.class).invoke(null, binder);
                 if (windowManager == null) return cachedRotation;
+                wmBinder = binder;
                 getRotationMethod = windowManager.getClass().getMethod("getDefaultDisplayRotation");
             }
             Object r = getRotationMethod.invoke(windowManager);
@@ -115,7 +165,11 @@ public final class HybrisDroidInput {
                 }
             }
         } catch (Throwable t) {
-            // Keep last known rotation on transient lookup failure
+            if (isDeadBinder(t)) {
+                wmBinder = null;
+                windowManager = null;
+                getRotationMethod = null;
+            }
         }
         return cachedRotation;
     }
@@ -168,14 +222,12 @@ public final class HybrisDroidInput {
                 downTimeMs, eventTimeMs, finalAction, count, props, coords,
                 0 /* metaState */, 0 /* buttonState */, 1.0f /* xPrecision */, 1.0f /* yPrecision */,
                 0 /* deviceId */, 0 /* edgeFlags */, InputDevice.SOURCE_TOUCHSCREEN, 0 /* flags */);
-        if (!ensureInputManager()) return;
         try {
-            injectMethod.invoke(inputManager, ev, INJECT_MODE_ASYNC);
-            if (++eventCount <= 5 || eventCount % 100 == 0) {
-                Log.i(TAG, "injected #" + eventCount + " action=" + action + " count=" + count);
+            if (invokeInject(ev, "inject")) {
+                if (++eventCount <= 5 || eventCount % 100 == 0) {
+                    Log.i(TAG, "injected #" + eventCount + " action=" + action + " count=" + count);
+                }
             }
-        } catch (Throwable t) {
-            Log.e(TAG, "inject failed: " + t);
         } finally {
             ev.recycle();
         }
@@ -191,18 +243,13 @@ public final class HybrisDroidInput {
     }
 
     private void injectKey(int keyCode) {
-        if (!ensureInputManager()) return;
         long now = SystemClock.uptimeMillis();
         KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0,
                 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD);
         KeyEvent up = new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0,
                 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD);
-        try {
-            injectMethod.invoke(inputManager, down, INJECT_MODE_ASYNC);
-            injectMethod.invoke(inputManager, up, INJECT_MODE_ASYNC);
+        if (invokeInject(down, "injectKey(DOWN)") && invokeInject(up, "injectKey(UP)")) {
             Log.i(TAG, "injected keyCode=" + keyCode);
-        } catch (Throwable t) {
-            Log.e(TAG, "injectKey failed: " + t);
         }
     }
 
