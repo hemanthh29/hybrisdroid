@@ -200,17 +200,19 @@ def main() -> int:
             if mc:
                 pkg = mc.group(1)
                 if PKG_RE.match(pkg):
+                    n = remove_standard_tasks(pkg)
                     if pkg not in NO_FORCE_STOP:
-                        print(f"hybrisdroid-watcher: closing background app {pkg}", flush=True)
+                        # Reclaim cached RAM without setting stopped=true so FCM push
+                        # notifications (WhatsApp, Telegram, Instagram, etc.) still wake the app.
                         subprocess.run(
-                            LXC + ["/system/bin/am", "force-stop", pkg],
+                            LXC + ["/system/bin/am", "kill", pkg],
                             check=False,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                         )
+                        print(f"hybrisdroid-watcher: removed {n} task(s) and killed cached {pkg} (push preserved)", flush=True)
                     else:
-                        n = remove_standard_tasks(pkg)
-                        print(f"hybrisdroid-watcher: removed {n} standard task(s) for {pkg} (kept FallbackHome)", flush=True)
+                        print(f"hybrisdroid-watcher: removed {n} standard task(s) for {pkg} (kept home)", flush=True)
                     if active_app_state["pkg"] == pkg:
                         active_app_state["pkg"] = ""
                     if last_pkg == pkg:
