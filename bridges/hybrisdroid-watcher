@@ -29,6 +29,22 @@ def has_desktop_entry(pkg: str) -> bool:
     return os.path.exists(os.path.join(DESKTOP_DIR, f"hybrisdroid-{pkg}.desktop"))
 
 
+SNAP_PATH = "/data/local/tmp/hybrisdroid_snap.raw"
+active_app_state = {"pkg": ""}
+
+
+def snapshot_current_app(next_pkg: str) -> None:
+    """Capture the outgoing app into a private wl_shm buffer before switching."""
+    cur = active_app_state["pkg"]
+    if not cur or cur == next_pkg:
+        return
+    subprocess.run(
+        LXC + ["/system/bin/screencap", SNAP_PATH],
+        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    subprocess.run([WM_BIN, "snapshot", cur, SNAP_PATH], check=False)
+
+
 def launch_server(stop_event: threading.Event) -> None:
     """Allow defaultuser (Sailfish app grid) to launch Android apps safely."""
     os.makedirs(os.path.dirname(LAUNCH_SOCK), exist_ok=True)
@@ -53,12 +69,14 @@ def launch_server(stop_event: threading.Event) -> None:
                 continue
             pkg = data.split("/", 1)[0]
             subprocess.run([NAV_BIN, "wakeup"], check=False)
-            # Freeze the currently active card BEFORE starting the new Android app so
-            # transition frames can never overwrite the previous app's Sailfish card!
+            # Freeze outgoing card and snapshot it to a private wl_shm buffer so
+            # SurfaceFlinger recycling its gralloc ION buffers can NEVER overwrite it!
             subprocess.run([WM_BIN, "freeze"], check=False)
+            snapshot_current_app(pkg)
             subprocess.run(LXC + ["/system/bin/am", "start", "-n", data], check=False)
-            time.sleep(0.25)
+            time.sleep(0.20)
             subprocess.run([WM_BIN, "raise", pkg, pkg], check=False)
+            active_app_state["pkg"] = pkg
 
 
 def ime_watcher(stop_event: threading.Event) -> None:
@@ -116,6 +134,7 @@ def main() -> int:
             if not has_desktop_entry(pkg):
                 continue
             last_pkg = pkg
+            active_app_state["pkg"] = pkg
             subprocess.run([WM_BIN, "window", pkg, pkg], check=False)
     except KeyboardInterrupt:
         pass

@@ -516,6 +516,15 @@ class HybrisDroidComposerHal final : public ComposerHal {
                     mWl.setFrozen(true);
                 } else if (cmd == "UNFREEZE") {
                     mWl.setFrozen(false);
+                } else if (cmd.rfind("SNAPSHOT ", 0) == 0) {
+                    std::string rest = cmd.substr(9);
+                    size_t sp = rest.find(' ');
+                    std::string app_id = sp == std::string::npos ? rest : rest.substr(0, sp);
+                    std::string path = sp == std::string::npos ? "/data/local/tmp/hybrisdroid_snap.raw"
+                                                               : rest.substr(sp + 1);
+                    if (!app_id.empty()) {
+                        mWl.attachShmSnapshot(app_id, path.c_str());
+                    }
                 } else if (cmd.rfind("WINDOW ", 0) == 0) {
                     std::string rest = cmd.substr(7);
                     size_t sp = rest.find(' ');

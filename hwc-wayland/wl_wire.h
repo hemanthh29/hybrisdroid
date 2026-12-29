@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <errno.h>
+#include <fcntl.h>
 #include <functional>
 #include <log/log.h>
 #include <map>
@@ -25,7 +26,9 @@
 #include <poll.h>
 #include <set>
 #include <string>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <vector>
@@ -92,6 +95,9 @@ class Client {
                                             mCompositorVer < 3 ? mCompositorVer : 3);
         mBoundWlegl = bindGlobalLocked(mAndroidWleglId, "android_wlegl",
                                        mWleglVer < 2 ? mWleglVer : 2);
+        if (mShmId) {
+            mBoundShm = bindGlobalLocked(mShmId, "wl_shm", 1);
+        }
         if (mSeatId) {
             mBoundSeat = bindGlobalLocked(mSeatId, "wl_seat", mSeatVer < 3 ? mSeatVer : 3);
             if (mBoundSeat) {
@@ -236,6 +242,112 @@ class Client {
             }
         }
         ALOGI("wl_wire: closed window app=%s (remaining=%zu)", app_id.c_str(), mWindows.size());
+    }
+
+    // Attach a private wl_shm XRGB8888 snapshot (from Android raw screencap) to an
+    // inactive app card so SurfaceFlinger recycling its zero-copy gralloc BufferQueue
+    // can never overwrite the inactive card's pixels on Sailfish Lipstick.
+    bool attachShmSnapshot(const std::string& app_id, const char* raw_path) {
+        int rfd = ::open(raw_path, O_RDONLY | O_CLOEXEC);
+        if (rfd < 0) {
+            ALOGE("wl_wire: snapshot open %s failed: %s", raw_path, strerror(errno));
+            return false;
+        }
+        struct stat st{};
+        if (::fstat(rfd, &st) != 0 || st.st_size < 16) {
+            ::close(rfd);
+            return false;
+        }
+        uint32_t hdr[4] = {0, 0, 0, 0};
+        if (::read(rfd, hdr, sizeof(hdr)) != sizeof(hdr)) {
+            ::close(rfd);
+            return false;
+        }
+        uint32_t w = hdr[0], h = hdr[1];
+        if (w == 0 || h == 0 || w > 4096 || h > 4096) {
+            ::close(rfd);
+            return false;
+        }
+        size_t px_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+        off_t px_off = (static_cast<size_t>(st.st_size) >= px_bytes + 16) ? 16 : 12;
+        if (static_cast<size_t>(st.st_size) < px_bytes + static_cast<size_t>(px_off)) {
+            ::close(rfd);
+            return false;
+        }
+        if (::lseek(rfd, px_off, SEEK_SET) != px_off) {
+            ::close(rfd);
+            return false;
+        }
+
+        char tmpl[] = "/dev/shm/hybrisdroid_snap_XXXXXX";
+        int sfd = ::mkstemp(tmpl);
+        if (sfd < 0) {
+            char tmpl2[] = "/data/local/tmp/hybrisdroid_shm_XXXXXX";
+            sfd = ::mkstemp(tmpl2);
+            if (sfd < 0) { ::close(rfd); return false; }
+            ::unlink(tmpl2);
+        } else {
+            ::unlink(tmpl);
+        }
+        if (::ftruncate(sfd, static_cast<off_t>(px_bytes)) != 0) {
+            ::close(sfd);
+            ::close(rfd);
+            return false;
+        }
+        uint8_t* dst = static_cast<uint8_t*>(
+            ::mmap(nullptr, px_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0));
+        if (dst == MAP_FAILED) {
+            ::close(sfd);
+            ::close(rfd);
+            return false;
+        }
+        // Read RGBA_8888 directly and swap R<->B in-place to XRGB8888
+        size_t total = 0;
+        while (total < px_bytes) {
+            ssize_t n = ::read(rfd, dst + total, px_bytes - total);
+            if (n <= 0) break;
+            total += static_cast<size_t>(n);
+        }
+        ::close(rfd);
+        for (size_t i = 0; i + 3 < px_bytes; i += 4) {
+            uint8_t r = dst[i];
+            dst[i] = dst[i + 2];
+            dst[i + 2] = r;
+            dst[i + 3] = 0xFF;
+        }
+        ::munmap(dst, px_bytes);
+
+        std::lock_guard<std::mutex> lock(mSendMu);
+        if (mFd < 0 || !mBoundShm) {
+            ::close(sfd);
+            return false;
+        }
+        auto it = mWindows.find(app_id);
+        if (it == mWindows.end()) {
+            ::close(sfd);
+            return false;
+        }
+        uint32_t surf = it->second.surface_id;
+        uint32_t pool_id = allocIdLocked();
+        if (!sendMsgWithFdLocked(mBoundShm, 0 /* create_pool */,
+                                 {pool_id, static_cast<uint32_t>(px_bytes)}, sfd)) {
+            ::close(sfd);
+            return false;
+        }
+        ::close(sfd);
+
+        uint32_t buf_id = allocIdLocked();
+        sendMsgLocked(pool_id, 0 /* create_buffer */,
+                      {buf_id, 0 /* offset */, w, h, w * 4 /* stride */, 1 /* XRGB8888 */});
+        sendMsgLocked(pool_id, 1 /* destroy */, {});
+
+        trackBuffer(buf_id);
+        sendMsgLocked(surf, 1 /* attach */, {buf_id, 0, 0});
+        sendMsgLocked(surf, 2 /* damage */, {0, 0, w, h});
+        sendMsgLocked(surf, 6 /* commit */, {});
+        ALOGI("wl_wire: attached private wl_shm snapshot to app=%s surface=%u (%ux%u buf=%u)",
+              app_id.c_str(), surf, w, h, buf_id);
+        return true;
     }
 
     std::string activeAppId() {
@@ -465,6 +577,7 @@ class Client {
                 memcpy(&ver, p + 8 + padded, 4);
                 if (iface == "wl_compositor") { mCompositorId = name; mCompositorVer = ver; }
                 else if (iface == "android_wlegl") { mAndroidWleglId = name; mWleglVer = ver; }
+                else if (iface == "wl_shm") { mShmId = name; }
                 else if (iface == "wl_shell") { mWlShellId = name; }
                 else if (iface == "xdg_wm_base") { mXdgWmBaseId = name; mXdgVer = ver; }
                 else if (iface == "wl_seat") { mSeatId = name; mSeatVer = ver; }
@@ -548,12 +661,14 @@ class Client {
     uint32_t mRegistryId = 0;
     uint32_t mCompositorId = 0, mCompositorVer = 0;
     uint32_t mAndroidWleglId = 0, mWleglVer = 0;
+    uint32_t mShmId = 0;
     uint32_t mWlShellId = 0;
     uint32_t mXdgWmBaseId = 0, mXdgVer = 0;
     uint32_t mSeatId = 0, mSeatVer = 0;
 
     uint32_t mBoundCompositor = 0;
     uint32_t mBoundWlegl = 0;
+    uint32_t mBoundShm = 0;
     uint32_t mBoundWlShell = 0;
     uint32_t mShellSurfaceId = 0;
     uint32_t mBoundXdg = 0;
