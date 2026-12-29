@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""D-Bus control service for Sailfish OS Settings -> System -> HybrisDroid.
+
+Exposes only a small, fixed allowlist of runtime actions on system D-Bus
+(org.hybrisdroid.Control). Runs via D-Bus activation (0 MB idle RAM) and
+never accepts arbitrary shell commands or paths.
+"""
+import glob
+import os
+import subprocess
+import sys
+
+try:
+    import dbus
+    import dbus.mainloop.glib
+    import dbus.service
+    from gi.repository import GLib
+except ImportError as exc:
+    sys.stderr.write(f"hybrisdroid-ctld: missing dependency: {exc}\n")
+    raise SystemExit(1)
+
+BUS_NAME = "org.hybrisdroid.Control"
+OBJ_PATH = "/org/hybrisdroid/Control"
+LXC_BASE = "/home/.hybrisdroid/lxc"
+LXC_NAME = "hybrisdroid"
+BIN_DIR = "/home/.hybrisdroid/bin"
+DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
+PROFILE = "/home/.hybrisdroid/profiles/luigi.conf"
+
+
+def _lxc_info() -> dict[str, str]:
+    info: dict[str, str] = {}
+    try:
+        out = subprocess.check_output(
+            ["lxc-info", "-P", LXC_BASE, "-n", LXC_NAME],
+            text=True, stderr=subprocess.DEVNULL, timeout=4,
+        )
+        for line in out.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                info[k.strip()] = v.strip()
+    except Exception:
+        pass
+    return info
+
+
+class HybrisDroidControl(dbus.service.Object):
+    def __init__(self, bus, loop):
+        super().__init__(bus, OBJ_PATH)
+        self._loop = loop
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="bssi")
+    def GetStatus(self):
+        info = _lxc_info()
+        running = info.get("State") == "RUNNING"
+        ram = info.get("Memory use", "—") if running else "0 MiB"
+        ip = info.get("IP", "—") if running else "—"
+        apps = len(glob.glob(os.path.join(DESKTOP_DIR, "hybrisdroid-*.desktop")))
+        return (running, ram, ip, apps)
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
+    def Start(self):
+        r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-start"), PROFILE], check=False)
+        return r.returncode == 0
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
+    def Stop(self):
+        subprocess.run(
+            ["pkill", "-f", f"{BIN_DIR}/hybrisdroid-(audio|haptics|notif|rotation|watcher)"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        r = subprocess.run(
+            ["lxc-stop", "-P", LXC_BASE, "-n", LXC_NAME, "-k"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return r.returncode == 0
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
+    def SyncTones(self):
+        r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-tone-sync")], check=False)
+        return r.returncode == 0
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
+    def SyncApps(self):
+        r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-app-sync")], check=False)
+        return r.returncode == 0
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
+    def OpenSettings(self):
+        r = subprocess.run(
+            [os.path.join(BIN_DIR, "hybrisdroid-launch"), "com.android.settings/.Settings"],
+            check=False,
+        )
+        return r.returncode == 0
+
+
+def main() -> int:
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    _ = dbus.service.BusName(BUS_NAME, bus)
+    loop = GLib.MainLoop()
+    HybrisDroidControl(bus, loop)
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

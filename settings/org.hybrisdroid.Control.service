@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.hybrisdroid.Control
+Exec=/home/.hybrisdroid/bin/hybrisdroid-ctld
+User=root

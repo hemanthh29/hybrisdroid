@@ -1,0 +1,16 @@
+{
+    "translation_catalog": "settings-system",
+    "entries": [
+        {
+            "path": "system_settings/system/hybrisdroid",
+            "title": "HybrisDroid",
+            "title_short": "HybrisDroid",
+            "type": "page",
+            "icon": "image://theme/icon-m-device-upload",
+            "order": 510,
+            "params": {
+                "source": "/usr/share/jolla-settings/pages/hybrisdroid/hybrisdroid.qml"
+            }
+        }
+    ]
+}
