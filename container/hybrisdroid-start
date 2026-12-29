@@ -14,6 +14,20 @@ if ! lxc-info -P "$LXC_BASE" -n hybrisdroid -s >/dev/null 2>&1; then
     "$SCRIPT_DIR/hybrisdroid-setup" "$PROFILE"
 fi
 
+# Optional container-only GApps/microG read-only /product overlay (zero host writes)
+PRODUCT_SRC="/product"
+if [ -d "$CONTAINER_ROOT/gapps/product" ]; then
+    PRODUCT_MERGED="$CONTAINER_ROOT/overlay/product_merged"
+    mkdir -p "$PRODUCT_MERGED"
+    if ! grep -q " $PRODUCT_MERGED " /proc/mounts 2>/dev/null; then
+        mount -t overlay overlay -o "ro,lowerdir=$CONTAINER_ROOT/gapps/product:/product" "$PRODUCT_MERGED"
+    fi
+    PRODUCT_SRC="$PRODUCT_MERGED"
+fi
+if [ -f "$LXC_BASE/hybrisdroid/config" ]; then
+    sed -i "s|^lxc.mount.entry = .* product none bind,ro,create=dir 0 0|lxc.mount.entry = $PRODUCT_SRC product none bind,ro,create=dir 0 0|" "$LXC_BASE/hybrisdroid/config"
+fi
+
 STATE="$(lxc-info -P "$LXC_BASE" -n hybrisdroid -sH 2>/dev/null || echo STOPPED)"
 if [ "$STATE" != "RUNNING" ]; then
     lxc-start -P "$LXC_BASE" -n hybrisdroid -d -- /sbin/droid-hal-init second_stage
