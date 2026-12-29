@@ -1,14 +1,13 @@
 /*
- * HybrisDroid IComposer@2.1 HIDL Service (Stage 4a: headless boot & SurfaceFlinger bringup)
+ * HybrisDroid IComposer@2.1 HIDL Service (Stage 4b: zero-copy android_wlegl v2)
  *
  * SPDX-License-Identifier: Apache-2.0
  *
  * Registers android.hardware.graphics.composer@2.1::IComposer/default over hwbinder
- * so Android 14 SurfaceFlinger and DisplayManagerService boot cleanly inside our
- * isolated LXC container without touching Sailfish Lipstick's physical DRM/KMS display.
+ * and presents SurfaceFlinger's Adreno-composited clientTarget buffer directly to
+ * Sailfish Lipstick (/run/xdg/wayland-0) via libhybris android_wlegl v2 + xdg_wm_base.
  *
- * Stage 4b plugs libhybris android_wlegl (wayland-android.xml) directly into
- * presentDisplay() for zero-copy Qualcomm gralloc buffer presentation on Lipstick.
+ * Zero CPU pixel copy. Zero GBM/Mesa/llvmpipe.
  */
 
 #define LOG_TAG "hybrisdroid-composer"
@@ -16,8 +15,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <poll.h>
 #include <set>
 #include <string>
 #include <thread>
@@ -29,6 +31,8 @@
 #include <composer-hal/2.1/ComposerHal.h>
 #include <hidl/HidlTransportSupport.h>
 #include <log/log.h>
+
+#include "wl_wire.h"
 
 using android::hardware::hidl_string;
 using android::hardware::hidl_vec;
@@ -56,15 +60,41 @@ constexpr int32_t kVsyncPeriodNs = 16666666;  // 60 Hz
 constexpr int32_t kDpiX = 391000;             // ~391 dpi * 1000
 constexpr int32_t kDpiY = 391000;
 
+constexpr const char* kWaylandSocket = "/run/xdg/wayland-0";
+constexpr int32_t kQtiGrallocMagic = 0x676d736d;  // 'gmsm'
+constexpr int32_t kGrallocUsageHwRender = 0x00000200;
+
+static void waitAndCloseFence(int32_t fd) {
+    if (fd < 0) return;
+    struct pollfd pfd{fd, POLLIN, 0};
+    int ret;
+    do {
+        ret = ::poll(&pfd, 1, 100 /* ms max */);
+    } while (ret < 0 && errno == EINTR);
+    ::close(fd);
+}
+
 class HybrisDroidComposerHal final : public ComposerHal {
    public:
-    HybrisDroidComposerHal() = default;
-    ~HybrisDroidComposerHal() override { stopVsyncThread(); }
+    HybrisDroidComposerHal() {
+        mWl.setBufferReleaseCallback([this](uint32_t buf_id) {
+            mWl.untrackBuffer(buf_id);
+            mWl.destroyBuffer(buf_id);
+        });
+        connectWayland();
+    }
+    ~HybrisDroidComposerHal() override {
+        stopVsyncThread();
+        mWlThreadStop.store(true);
+        if (mWlThread.joinable()) mWlThread.join();
+    }
 
     bool hasCapability(hwc2_capability_t /*capability*/) override { return false; }
 
     std::string dumpDebugInfo() override {
-        return "HybrisDroid Composer@2.1 (headless bootstrap mode, 1080x2400@60Hz)\n";
+        return std::string("HybrisDroid Composer@2.1 (android_wlegl v2, connected=") +
+               (mWl.isConnected() ? "true" : "false") + ", frames=" +
+               std::to_string(mFramesPresented.load()) + ")\n";
     }
 
     void registerEventCallback(EventCallback* callback) override {
@@ -215,10 +245,18 @@ class HybrisDroidComposerHal final : public ComposerHal {
         return display == kPrimaryDisplay ? Error::NONE : Error::BAD_DISPLAY;
     }
 
-    Error setClientTarget(Display display, buffer_handle_t /*target*/, int32_t acquireFence,
+    Error setClientTarget(Display display, buffer_handle_t target, int32_t acquireFence,
                           int32_t /*dataspace*/, const std::vector<hwc_rect_t>& /*damage*/) override {
-        if (acquireFence >= 0) close(acquireFence);
-        return display == kPrimaryDisplay ? Error::NONE : Error::BAD_DISPLAY;
+        if (display != kPrimaryDisplay) {
+            if (acquireFence >= 0) ::close(acquireFence);
+            return Error::BAD_DISPLAY;
+        }
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        if (mPendingAcquireFence >= 0) ::close(mPendingAcquireFence);
+        mPendingAcquireFence = (acquireFence >= 0) ? ::dup(acquireFence) : -1;
+        if (acquireFence >= 0) ::close(acquireFence);
+        mClientTarget = target;
+        return Error::NONE;
     }
 
     Error setOutputBuffer(Display /*display*/, buffer_handle_t /*buffer*/,
@@ -232,8 +270,16 @@ class HybrisDroidComposerHal final : public ComposerHal {
                           uint32_t* outDisplayRequestMask, std::vector<Layer>* outRequestedLayers,
                           std::vector<uint32_t>* outRequestMasks) override {
         if (display != kPrimaryDisplay) return Error::BAD_DISPLAY;
+        std::lock_guard<std::mutex> lock(mStateMutex);
         outChangedLayers->clear();
         outCompositionTypes->clear();
+        // Ask SurfaceFlinger to GPU-composite all layers into clientTarget (zero-copy single surface)
+        for (const auto& [id, comp] : mLayerCompTypes) {
+            if (comp != IComposerClient::Composition::CLIENT) {
+                outChangedLayers->push_back(id);
+                outCompositionTypes->push_back(IComposerClient::Composition::CLIENT);
+            }
+        }
         *outDisplayRequestMask = 0;
         outRequestedLayers->clear();
         outRequestMasks->clear();
@@ -241,7 +287,12 @@ class HybrisDroidComposerHal final : public ComposerHal {
     }
 
     Error acceptDisplayChanges(Display display) override {
-        return display == kPrimaryDisplay ? Error::NONE : Error::BAD_DISPLAY;
+        if (display != kPrimaryDisplay) return Error::BAD_DISPLAY;
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        for (auto& [id, comp] : mLayerCompTypes) {
+            comp = IComposerClient::Composition::CLIENT;
+        }
+        return Error::NONE;
     }
 
     Error presentDisplay(Display display, int32_t* outPresentFence, std::vector<Layer>* outLayers,
@@ -250,7 +301,53 @@ class HybrisDroidComposerHal final : public ComposerHal {
         *outPresentFence = -1;
         outLayers->clear();
         outReleaseFences->clear();
-        // Stage 4b: forward client target / layer buffer_handle_t to Sailfish Lipstick via android_wlegl
+
+        buffer_handle_t target = nullptr;
+        int32_t acquireFence = -1;
+        {
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            target = mClientTarget;
+            acquireFence = mPendingAcquireFence;
+            mPendingAcquireFence = -1;
+        }
+
+        // Wait on acquireFence before handing buffer to Lipstick (sync_file contract)
+        waitAndCloseFence(acquireFence);
+
+        if (!target || target->numFds <= 0) return Error::NONE;
+        if (!mWl.isConnected() && !connectWayland()) return Error::NONE;
+
+        const int* fds = target->data;
+        const int32_t* ints = target->data + target->numFds;
+
+        int32_t width = kWidth;
+        int32_t height = kHeight;
+        int32_t stride = kWidth;
+        int32_t format = static_cast<int32_t>(PixelFormat::RGBA_8888);
+        if (target->numInts >= 7 && ints[0] == kQtiGrallocMagic) {
+            stride = ints[2];
+            int32_t aligned_h = ints[3];
+            width = ints[4] > 0 ? ints[4] : stride;
+            height = ints[5] > 0 ? ints[5] : aligned_h;
+            format = ints[6];
+        }
+
+        uint64_t frame = ++mFramesPresented;
+        if (frame == 1 || frame % 120 == 0) {
+            ALOGI("presentDisplay frame=%" PRIu64 " fds=%d ints=%d magic=0x%x %dx%d stride=%d fmt=%d",
+                  frame, target->numFds, target->numInts,
+                  target->numInts >= 1 ? ints[0] : 0, width, height, stride, format);
+        }
+
+        uint32_t buf_id = mWl.createAndroidBuffer(
+            fds, target->numFds, ints, target->numInts,
+            width, height, stride, format, kGrallocUsageHwRender);
+        if (buf_id) {
+            mWl.trackBuffer(buf_id);
+            mWl.attachAndCommit(buf_id, width, height);
+        } else {
+            ALOGE("android_wlegl createAndroidBuffer failed on frame %" PRIu64, frame);
+        }
         return Error::NONE;
     }
 
@@ -276,7 +373,9 @@ class HybrisDroidComposerHal final : public ComposerHal {
                         IComposerClient::Color /*color*/) override {
         return Error::NONE;
     }
-    Error setLayerCompositionType(Display /*display*/, Layer /*layer*/, int32_t /*type*/) override {
+    Error setLayerCompositionType(Display /*display*/, Layer layer, int32_t type) override {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        mLayerCompTypes[layer] = static_cast<IComposerClient::Composition>(type);
         return Error::NONE;
     }
     Error setLayerDataspace(Display /*display*/, Layer /*layer*/, int32_t /*dataspace*/) override {
@@ -331,12 +430,38 @@ class HybrisDroidComposerHal final : public ComposerHal {
         if (mVsyncThread.joinable()) mVsyncThread.join();
     }
 
+    bool connectWayland() {
+        if (mWl.isConnected()) return true;
+        if (!mWl.connect(kWaylandSocket)) {
+            ALOGW("Lipstick socket %s unavailable; staying headless for now", kWaylandSocket);
+            return false;
+        }
+        bool expected = false;
+        if (mWlThreadStarted.compare_exchange_strong(expected, true)) {
+            mWlThread = std::thread([this]() {
+                while (!mWlThreadStop.load()) {
+                    mWl.dispatch(50);
+                }
+            });
+        }
+        return true;
+    }
+
     std::mutex mCallbackMutex;
     EventCallback* mCallback = nullptr;
 
     std::mutex mStateMutex;
     Layer mNextLayerId = 1;
     std::set<Layer> mLayers;
+    std::map<Layer, IComposerClient::Composition> mLayerCompTypes;
+    buffer_handle_t mClientTarget = nullptr;
+    int32_t mPendingAcquireFence = -1;
+
+    hybrisdroid::wl::Client mWl;
+    std::atomic<bool> mWlThreadStarted{false};
+    std::atomic<bool> mWlThreadStop{false};
+    std::thread mWlThread;
+    std::atomic<uint64_t> mFramesPresented{0};
 
     std::atomic<bool> mVsyncRunning{false};
     std::thread mVsyncThread;
