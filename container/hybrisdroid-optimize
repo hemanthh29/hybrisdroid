@@ -28,6 +28,13 @@ DISABLED_PACKAGES=(
     com.android.dreams.basic
     com.android.dreams.phototable
     com.android.wallpaper.livepicker
+    com.android.messaging
+    com.android.dialer
+    org.lineageos.eleven
+    org.lineageos.etar
+    org.lineageos.glimpse
+    org.lineageos.jelly
+    org.lineageos.recorder
 )
 
 count=0

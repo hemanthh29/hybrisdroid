@@ -27,12 +27,24 @@ SKIP_PACKAGES = {
     "org.lineageos.audiofx",
     "com.android.bluetooth",
     "org.codeaurora.ims",
+    # Duplicate/native Sailfish apps removed from drawer
+    "com.android.messaging",
+    "com.android.dialer",
+    "org.lineageos.eleven",
+    "org.lineageos.etar",
+    "org.lineageos.glimpse",
+    "org.lineageos.jelly",
+    "org.lineageos.recorder",
 }
 
 # Packages hidden from the Sailfish app grid (still accessible via Sailfish Settings
-# -> System -> HybrisDroid and kept as .desktop entries for Lipstick switcher matching).
+# -> System -> HybrisDroid or intents; kept as .desktop entries for switcher matching).
 HIDDEN_PACKAGES = {
     "com.android.settings",
+    "com.android.calculator2",
+    "com.android.contacts",
+    "com.android.deskclock",
+    "org.lineageos.aperture",
 }
 
 
