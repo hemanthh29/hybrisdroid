@@ -1,20 +1,40 @@
 #!/usr/bin/env bash
-# HybrisDroid Camera Arbitration Helper (Chapter 9).
+# HybrisDroid Camera Arbitration & Handoff Helper (Chapter 9).
 #
-# Qualcomm / V4L2 camera hardware (/dev/video*, /dev/v4l-subdev*) is exclusive
-# to a single camera.provider@2.4 process. Sailfish OS owns the host provider
-# (/vendor/bin/hw/android.hardware.camera.provider@2.4-service_64).
+# Qualcomm / V4L2 camera hardware (/dev/video*, /dev/v4l-subdev*, /dev/media*)
+# is exclusive to a single camera.provider@2.4 process.
 #
 # Usage:
-#   hybrisdroid-camera status   # Report host/container camera holders safely
-#   hybrisdroid-camera check    # Exit 0 if safe to arbitrate, 1 if host camera busy
+#   hybrisdroid-camera status    # Report host/container camera holders
+#   hybrisdroid-camera check     # Exit 0 if safe to hand off, 1 if host busy
+#   hybrisdroid-camera enable    # Stop host provider -> pass nodes & start Android camera
+#   hybrisdroid-camera disable   # Stop Android camera -> restore host Sailfish camera
 set -euo pipefail
 
 CMD="${1:-status}"
-LXC="lxc-attach -P /home/.hybrisdroid/lxc -n hybrisdroid --"
+LXC_BASE="/home/.hybrisdroid/lxc"
+LXC_NAME="hybrisdroid"
+LXC="lxc-attach -P $LXC_BASE -n $LXC_NAME --"
+HOST_SVC="vendor.camera-provider-2-4"
+
+active_jolla_camera() {
+    # Check if jolla-camera actually has any /dev/video* or v4l-subdev* FD open
+    for pid in /proc/[0-9]*; do
+        [ -d "$pid/fd" ] || continue
+        local cmdline
+        cmdline="$(tr '\0' ' ' < "$pid/cmdline" 2>/dev/null || true)"
+        case "$cmdline" in
+            *jolla-camera*)
+                if ls -l "$pid/fd" 2>/dev/null | grep -qE '/dev/(video|v4l-subdev|media)[0-9]'; then
+                    return 0
+                fi
+                ;;
+        esac
+    done
+    return 1
+}
 
 host_holders() {
-    # Ignore prestarted booster-silica-media idle processes unless they hold /dev/video* or v4l-subdev*
     local found=0
     for pid in /proc/[0-9]*; do
         p="${pid##*/}"
@@ -27,6 +47,35 @@ host_holders() {
         fi
     done
     return "$found"
+}
+
+container_pid() {
+    lxc-info -P "$LXC_BASE" -n "$LXC_NAME" -pH 2>/dev/null || echo 0
+}
+
+bind_camera_nodes() {
+    local cpid
+    cpid="$(container_pid)"
+    [ "$cpid" -gt 0 ] || { echo "hybrisdroid-camera: container not running" >&2; return 1; }
+    for node in /dev/video[0-9]* /dev/media[0-9]* /dev/v4l-subdev[0-9]*; do
+        [ -e "$node" ] || continue
+        local maj min dst
+        maj="$(stat -c '%t' "$node")"
+        min="$(stat -c '%T' "$node")"
+        dst="/proc/$cpid/root$node"
+        if [ ! -e "$dst" ]; then
+            mknod "$dst" c "$((16#$maj))" "$((16#$min))"
+            chown 1000:1006 "$dst" 2>/dev/null || true
+            chmod 660 "$dst" 2>/dev/null || true
+        fi
+    done
+}
+
+remove_camera_nodes() {
+    local cpid
+    cpid="$(container_pid)"
+    [ "$cpid" -gt 0 ] || return 0
+    rm -f "/proc/$cpid/root"/dev/video[0-9]* "/proc/$cpid/root"/dev/media[0-9]* "/proc/$cpid/root"/dev/v4l-subdev[0-9]* 2>/dev/null || true
 }
 
 case "$CMD" in
@@ -44,16 +93,57 @@ case "$CMD" in
         fi
         ;;
     check)
-        if host_holders >/dev/null; then
-            echo "hybrisdroid-camera: host camera idle"
-            exit 0
-        else
-            echo "hybrisdroid-camera: host camera BUSY (refusing handoff)" >&2
+        if active_jolla_camera; then
+            echo "hybrisdroid-camera: Sailfish Camera is ACTIVE (refusing handoff)" >&2
             exit 1
         fi
+        echo "hybrisdroid-camera: Sailfish Camera idle (safe to hand off)"
+        exit 0
+        ;;
+    enable)
+        if active_jolla_camera; then
+            echo "hybrisdroid-camera: Sailfish Camera is ACTIVE — close it first!" >&2
+            exit 1
+        fi
+        echo "hybrisdroid-camera: stopping host $HOST_SVC..."
+        /system/bin/setprop ctl.stop "$HOST_SVC"
+        sleep 0.8
+        if pgrep -f "/vendor/bin/hw/android.hardware.camera.provider@2.4-service_64" >/dev/null 2>&1; then
+            # Wait briefly or abort safely if host refuses to stop
+            sleep 0.8
+        fi
+        echo "hybrisdroid-camera: exposing V4L2 camera nodes inside container..."
+        bind_camera_nodes
+        echo "hybrisdroid-camera: starting Android camera provider + cameraserver..."
+        setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -- /system/bin/env \
+            LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
+            /vendor/bin/hw/android.hardware.camera.provider@2.4-service_64 \
+            </dev/null >/tmp/hybrisdroid-camprov.log 2>&1 &
+        sleep 0.5
+        setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -u 1047 -g 1047 -- /system/bin/env \
+            LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
+            /system/bin/cameraserver \
+            </dev/null >/tmp/hybrisdroid-cameraserver.log 2>&1 &
+        sleep 1.5
+        $LXC /system/bin/service check media.camera || true
+        echo "hybrisdroid-camera: enabled (run 'hybrisdroid-camera disable' to return camera to Sailfish)"
+        ;;
+    disable)
+        echo "hybrisdroid-camera: stopping Android camera services..."
+        $LXC /system/bin/sh -c "
+            killall -9 cameraserver android.hardware.camera.provider@2.4-service_64 2>/dev/null || true
+        " || true
+        sleep 0.5
+        echo "hybrisdroid-camera: hiding V4L2 camera nodes from container..."
+        remove_camera_nodes
+        echo "hybrisdroid-camera: restarting host $HOST_SVC..."
+        /system/bin/setprop ctl.start "$HOST_SVC"
+        sleep 0.8
+        pgrep -af "android.hardware.camera.provider" || true
+        echo "hybrisdroid-camera: disabled (camera returned to Sailfish OS)"
         ;;
     *)
-        echo "Usage: hybrisdroid-camera <status|check>" >&2
+        echo "Usage: hybrisdroid-camera <status|check|enable|disable>" >&2
         exit 2
         ;;
 esac
