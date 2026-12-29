@@ -271,16 +271,18 @@ def _listener_loop() -> None:
                     continue
                 seen.add(dedup)
                 app_label = pkg.rsplit(".", 1)[-1].capitalize()
+                print(f"hybrisdroid-notif: POST pkg={pkg} is_call={is_call} has_intent={bool(android_id)} actions={len(extra_actions or [])}", flush=True)
                 try:
                     send_sailfish_notification(
                         app_label, title or app_label, text,
                         pkg=pkg, android_id=android_id,
                         extra_actions=extra_actions, is_call=is_call,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    print(f"hybrisdroid-notif: notify err: {exc}", flush=True)
                 # Auto-wake and bring incoming VoIP call UI straight to foreground
                 if is_call and android_id:
+                    print(f"hybrisdroid-notif: INCOMING CALL -> waking & raising {pkg}", flush=True)
                     _trigger_open_intent(pkg, android_id, raise_card=True)
         except Exception:
             time.sleep(2.0)

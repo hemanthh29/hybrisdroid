@@ -124,7 +124,22 @@ public class NotifListenerService extends NotificationListenerService {
             ID_TO_INTENT.put(id, openPi);
         }
 
-        boolean isCall = Notification.CATEGORY_CALL.equals(n.category) || n.fullScreenIntent != null;
+        String ch = n.getChannelId();
+        boolean hasCallActions = false;
+        if (n.actions != null) {
+            for (Notification.Action act : n.actions) {
+                if (act == null || act.title == null) continue;
+                String t = act.title.toString().toLowerCase();
+                if (t.contains("answer") || t.contains("accept") || t.contains("decline") || t.contains("reject")) {
+                    hasCallActions = true;
+                    break;
+                }
+            }
+        }
+        boolean isCall = Notification.CATEGORY_CALL.equals(n.category)
+            || n.fullScreenIntent != null
+            || (ch != null && ch.toLowerCase().contains("voip"))
+            || hasCallActions;
         JSONArray actionsJson = new JSONArray();
         if (isCall && n.actions != null) {
             for (int i = 0; i < n.actions.length && i < 3; i++) {

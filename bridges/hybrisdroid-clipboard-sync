@@ -90,7 +90,7 @@ def main() -> int:
                     print(f"hybrisdroid-clipboard-sync: synced {len(cur)} chars -> Sailfish", flush=True)
             except Exception:
                 env_args = []
-            time.sleep(1.5)
+            time.sleep(8.0)
     except KeyboardInterrupt:
         pass
     finally:
