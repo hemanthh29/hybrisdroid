@@ -80,7 +80,8 @@ fi
 
 # 6. Crash reporter check
 android_crashes="$($LXC /system/bin/logcat -d -b crash 2>/dev/null | wc -l || echo -1)"
-journal_crashes="$(journalctl --since '10 minutes ago' 2>/dev/null | grep -iE 'rich-core|ANOM_ABEND|coredump|hybrisdroid.*segfault' | wc -l || echo -1)"
+journal_crashes="$(journalctl --since '10 minutes ago' 2>/dev/null | grep -icE 'rich-core|ANOM_ABEND|coredump|hybrisdroid.*segfault' || true)"
+journal_crashes="${journal_crashes:-0}"
 check "Android crash buffer" "$([ "$android_crashes" = "0" ] && echo ok || echo fail)" "lines=$android_crashes"
 check "Host journal crashes" "$([ "$journal_crashes" = "0" ] && echo ok || echo fail)" "count=$journal_crashes"
 
