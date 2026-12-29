@@ -12,6 +12,7 @@
 
 #include <arpa/inet.h>
 #include <net/if.h>
+#include <net/route.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -132,6 +133,19 @@ class HybrisDroidNetd final : public ::android::net::BnNetd {
                 sin->sin_family = AF_INET;
                 if (::inet_pton(AF_INET, cfg.ipv4Addr.c_str(), &sin->sin_addr) == 1) {
                     ::ioctl(sock, SIOCSIFADDR, &ifr);
+                    // Preserve default route via Sailfish bridge (192.168.241.1) after IP change.
+                    struct rtentry rt{};
+                    auto* dst = reinterpret_cast<struct sockaddr_in*>(&rt.rt_dst);
+                    auto* gw = reinterpret_cast<struct sockaddr_in*>(&rt.rt_gateway);
+                    auto* mask = reinterpret_cast<struct sockaddr_in*>(&rt.rt_genmask);
+                    dst->sin_family = AF_INET;
+                    gw->sin_family = AF_INET;
+                    mask->sin_family = AF_INET;
+                    ::inet_pton(AF_INET, "192.168.241.1", &gw->sin_addr);
+                    rt.rt_flags = RTF_UP | RTF_GATEWAY;
+                    char dev[] = "eth0";
+                    rt.rt_dev = dev;
+                    ::ioctl(sock, SIOCADDRT, &rt);
                 }
                 ::close(sock);
             }
