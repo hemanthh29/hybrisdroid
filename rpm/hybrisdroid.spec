@@ -5,6 +5,9 @@ Release:        1%{?dist}
 License:        BSD-3-Clause
 URL:            https://github.com/hemanthh29/hybrisdroid
 Source0:        %{name}-%{version}.tar.gz
+AutoReqProv:    no
+%global __os_install_post %{nil}
+%define debug_package %{nil}
 
 Requires:       lxc
 Requires:       python3
@@ -26,6 +29,9 @@ Requires:       jolla-settings
 %description settings
 Adds Settings -> System -> HybrisDroid with Start/Stop, RAM/IP/app counts,
 Sync Tones/Apps, Open Android Settings, and Back/Home/Recents controls.
+
+%prep
+%setup -q
 
 %install
 rm -rf %{buildroot}
