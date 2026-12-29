@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# HybrisDroid Camera Arbitration Helper (Chapter 9).
+#
+# Qualcomm / V4L2 camera hardware (/dev/video*, /dev/v4l-subdev*) is exclusive
+# to a single camera.provider@2.4 process. Sailfish OS owns the host provider
+# (/vendor/bin/hw/android.hardware.camera.provider@2.4-service_64).
+#
+# Usage:
+#   hybrisdroid-camera status   # Report host/container camera holders safely
+#   hybrisdroid-camera check    # Exit 0 if safe to arbitrate, 1 if host camera busy
+set -euo pipefail
+
+CMD="${1:-status}"
+LXC="lxc-attach -P /home/.hybrisdroid/lxc -n hybrisdroid --"
+
+host_holders() {
+    # Ignore prestarted booster-silica-media idle processes unless they hold /dev/video* or v4l-subdev*
+    local found=0
+    for pid in /proc/[0-9]*; do
+        p="${pid##*/}"
+        [ -d "$pid/fd" ] || continue
+        if ls -l "$pid/fd" 2>/dev/null | grep -qE '/dev/(video|v4l-subdev|media)[0-9]'; then
+            local cmdline
+            cmdline="$(tr '\0' ' ' < "$pid/cmdline" 2>/dev/null | cut -c1-80 || true)"
+            echo "  PID $p: $cmdline"
+            found=1
+        fi
+    done
+    return "$found"
+}
+
+case "$CMD" in
+    status)
+        echo "=== Host Camera Provider ==="
+        pgrep -af "android.hardware.camera.provider" || echo "  (not running)"
+        echo "=== Active /dev/video* / v4l-subdev* Holders ==="
+        host_holders || true
+        echo "=== Android Container media.camera ==="
+        $LXC /system/bin/service check media.camera 2>/dev/null || echo "  (not registered)"
+        if $LXC /system/bin/test -e /dev/video0 2>/dev/null; then
+            echo "  /dev/video0: EXPOSED"
+        else
+            echo "  /dev/video0: hidden (default safe mode)"
+        fi
+        ;;
+    check)
+        if host_holders >/dev/null; then
+            echo "hybrisdroid-camera: host camera idle"
+            exit 0
+        else
+            echo "hybrisdroid-camera: host camera BUSY (refusing handoff)" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Usage: hybrisdroid-camera <status|check>" >&2
+        exit 2
+        ;;
+esac
