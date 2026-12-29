@@ -177,11 +177,15 @@ lxc.mount.entry = $OVL_DIR/empty_init odm/etc/init none bind,ro,create=dir,optio
 
 # Writable container /data on Sailfish /home LVM
 lxc.mount.entry = $DATA_DIR data none bind,rw,create=dir 0 0
+# Keep /data/user/0 and /data_mirror/data_ce/null/0 unified with /data/data (stock Android layout)
+# so newly installed APKs never get ENOENT on Context.getFilesDir()/getCacheDir().
+lxc.mount.entry = $DATA_DIR/data data/user/0 none bind,rw,create=dir 0 0
 # Shared storage (/home/defaultuser/android_storage <-> /sdcard & /data/media/0)
 lxc.mount.entry = $SHARED_STORAGE data/media/0 none bind,rw,create=dir,optional 0 0
 lxc.mount.entry = $SHARED_STORAGE storage/emulated/0 none bind,rw,create=dir,optional 0 0
 # Android 14 Zygote /data_mirror bind mounts for isolated per-app data dirs
 lxc.mount.entry = $DATA_DIR/user data_mirror/data_ce/null none bind,rw,create=dir 0 0
+lxc.mount.entry = $DATA_DIR/data data_mirror/data_ce/null/0 none bind,rw,create=dir 0 0
 lxc.mount.entry = $DATA_DIR/user_de data_mirror/data_de/null none bind,rw,create=dir 0 0
 lxc.mount.entry = $DATA_DIR/misc_ce data_mirror/misc_ce/null none bind,rw,create=dir 0 0
 lxc.mount.entry = $DATA_DIR/misc_de data_mirror/misc_de/null none bind,rw,create=dir 0 0
