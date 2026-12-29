@@ -111,7 +111,8 @@ def ime_watcher(stop_event: threading.Event) -> None:
 
 def main() -> int:
     stop_event = threading.Event()
-    threading.Thread(target=ime_watcher, args=(stop_event,), daemon=True).start()
+    # Note: Android uses its native LatinIME keyboard in v1 (Maliit bridge kept in
+    # bridges/hybrisdroid-keyboard as an optional future experiment).
     threading.Thread(target=launch_server, args=(stop_event,), daemon=True).start()
 
     proc = subprocess.Popen(

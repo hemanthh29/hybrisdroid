@@ -176,6 +176,7 @@ service hybrisdroid_dnsresolver /data/local/tmp/hybrisdroid-dnsresolver
     disabled
 
 service hybrisdroid_audio /vendor/bin/hw/android.hardware.audio.service
+    setenv PULSE_RUNTIME_PATH /run/xdg/pulse
     class core
     user root
     group audio media system

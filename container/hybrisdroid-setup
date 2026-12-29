@@ -30,15 +30,24 @@ printf '<permissions/>\n' > "$OVL_DIR/empty_perms.xml"
 printf '<manifest version="1.0" type="device"/>\n' > "$OVL_DIR/empty_manifest.xml"
 # Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
 # Clear ro.frp.pst so PersistentDataBlockService never touches host raw FRP partition
-# Clear *.abilist32 so ZygoteProcess.bootCompleted() does not expect a 32-bit zygote_secondary
+# Clear *.abilist32 and restrict *.abilist to arm64-v8a so ZygoteProcess and
+# WebViewZygote never attempt to spawn a 32-bit zygote_secondary.
 if [ -f /vendor/build.prop ]; then
-    sed -e 's/^ro\.zygote=.*/ro.zygote=zygote64/' -e 's/^ro\.frp\.pst=.*/ro.frp.pst=/' -e 's/^ro\.vendor\.product\.cpu\.abilist32=.*/ro.vendor.product.cpu.abilist32=/' /vendor/build.prop > "$OVL_DIR/vendor_build.prop"
+    sed -e 's/^ro\.zygote=.*/ro.zygote=zygote64/' \
+        -e 's/^ro\.frp\.pst=.*/ro.frp.pst=/' \
+        -e 's/^ro\.vendor\.product\.cpu\.abilist32=.*/ro.vendor.product.cpu.abilist32=/' \
+        -e 's/^ro\.vendor\.product\.cpu\.abilist=.*/ro.vendor.product.cpu.abilist=arm64-v8a/' \
+        /vendor/build.prop > "$OVL_DIR/vendor_build.prop"
 fi
 if [ -f /system/build.prop ]; then
-    sed -e 's/^ro\.system\.product\.cpu\.abilist32=.*/ro.system.product.cpu.abilist32=/' /system/build.prop > "$OVL_DIR/system_build.prop"
+    sed -e 's/^ro\.system\.product\.cpu\.abilist32=.*/ro.system.product.cpu.abilist32=/' \
+        -e 's/^ro\.system\.product\.cpu\.abilist=.*/ro.system.product.cpu.abilist=arm64-v8a/' \
+        /system/build.prop > "$OVL_DIR/system_build.prop"
 fi
 if [ -f /odm/etc/build.prop ]; then
-    sed -e 's/^ro\.odm\.product\.cpu\.abilist32=.*/ro.odm.product.cpu.abilist32=/' /odm/etc/build.prop > "$OVL_DIR/odm_build.prop"
+    sed -e 's/^ro\.odm\.product\.cpu\.abilist32=.*/ro.odm.product.cpu.abilist32=/' \
+        -e 's/^ro\.odm\.product\.cpu\.abilist=.*/ro.odm.product.cpu.abilist=arm64-v8a/' \
+        /odm/etc/build.prop > "$OVL_DIR/odm_build.prop"
 fi
 mkdir -p "$ROOTFS/mnt/expand" "$ROOTFS/mnt/user/0" \
          "$ROOTFS/mnt/installer/0" "$ROOTFS/mnt/androidwritable/0" \
@@ -75,6 +84,14 @@ ln -sfn system/etc "$ROOTFS/etc"
 ln -sfn system/lib "$ROOTFS/lib"
 ln -sfn system/lib64 "$ROOTFS/lib64"
 ln -sfn /system/bin/init "$ROOTFS/init"
+
+# Shared Sailfish <-> Android storage (matches Jolla AppSupport layout)
+SHARED_STORAGE="/home/defaultuser/android_storage"
+mkdir -p "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictures" "$SHARED_STORAGE/Videos" \
+         "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music"
+chown -R 100000:100000 "$SHARED_STORAGE" 2>/dev/null || true
+chmod 0775 "$SHARED_STORAGE" "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictures" \
+           "$SHARED_STORAGE/Videos" "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music" 2>/dev/null || true
 
 cat > "$LXC_DIR/config" <<EOF
 # HybrisDroid LXC configuration (generated from profile: $DEVICE_CODENAME)
@@ -154,6 +171,9 @@ lxc.mount.entry = $OVL_DIR/empty_init odm/etc/init none bind,ro,create=dir,optio
 
 # Writable container /data on Sailfish /home LVM
 lxc.mount.entry = $DATA_DIR data none bind,rw,create=dir 0 0
+# Shared storage (/home/defaultuser/android_storage <-> /sdcard & /data/media/0)
+lxc.mount.entry = $SHARED_STORAGE data/media/0 none bind,rw,create=dir,optional 0 0
+lxc.mount.entry = $SHARED_STORAGE storage/emulated/0 none bind,rw,create=dir,optional 0 0
 # Android 14 Zygote /data_mirror bind mounts for isolated per-app data dirs
 lxc.mount.entry = $DATA_DIR/user data_mirror/data_ce/null none bind,rw,create=dir 0 0
 lxc.mount.entry = $DATA_DIR/user_de data_mirror/data_de/null none bind,rw,create=dir 0 0
