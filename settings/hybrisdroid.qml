@@ -128,6 +128,35 @@ Page {
             }
 
             SectionHeader {
+                text: "Android navigation"
+            }
+
+            Row {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                spacing: Theme.paddingSmall
+
+                Button {
+                    width: (parent.width - 2 * parent.spacing) / 3
+                    text: "Back"
+                    enabled: root.running && !root.busy
+                    onClicked: ctl.call("Nav", ["back"])
+                }
+                Button {
+                    width: (parent.width - 2 * parent.spacing) / 3
+                    text: "Home"
+                    enabled: root.running && !root.busy
+                    onClicked: ctl.call("Nav", ["home"])
+                }
+                Button {
+                    width: (parent.width - 2 * parent.spacing) / 3
+                    text: "Recents"
+                    enabled: root.running && !root.busy
+                    onClicked: ctl.call("Nav", ["recents"])
+                }
+            }
+
+            SectionHeader {
                 text: "Sailfish integration"
             }
 

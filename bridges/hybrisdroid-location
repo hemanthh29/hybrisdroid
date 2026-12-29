@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Sailfish OS Geoclue -> Android location bridge (HybrisDroid).
+
+Queries Sailfish OS Geoclue (org.freedesktop.Geoclue.Providers.Hybris / Mlsdb)
+on the user session D-Bus without touching host loc_launcher, and optionally
+pushes fixes into Android's LocationManagerService via `cmd location` test
+provider so Android apps can receive GPS/network coordinates cleanly.
+
+Usage:
+  hybrisdroid-location once     # query once and print fix
+  hybrisdroid-location daemon   # sync periodically into Android gps provider
+"""
+import os
+import subprocess
+import sys
+import time
+
+try:
+    import dbus
+except ImportError:
+    sys.stderr.write("hybrisdroid-location: python3-dbus not installed\n")
+    raise SystemExit(1)
+
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+SESSION_BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
+
+
+def query_geoclue_position() -> tuple[float, float, float] | None:
+    """Query Sailfish Geoclue Hybris/Mlsdb provider for (lat, lon, alt)."""
+    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS)
+    bus = dbus.SessionBus()
+    for dest, path in [
+        ("org.freedesktop.Geoclue.Providers.Hybris", "/org/freedesktop/Geoclue/Providers/Hybris"),
+        ("org.freedesktop.Geoclue.Providers.Mlsdb", "/org/freedesktop/Geoclue/Providers/Mlsdb"),
+    ]:
+        try:
+            obj = bus.get_object(dest, path)
+            pos = dbus.Interface(obj, "org.freedesktop.Geoclue.Position")
+            fields, _ts, lat, lon, alt, _acc = pos.GetPosition()
+            if int(fields) & 0x3:  # latitude & longitude valid
+                return (float(lat), float(lon), float(alt))
+        except Exception:
+            continue
+    return None
+
+
+def enable_android_test_provider() -> None:
+    subprocess.run(
+        LXC + ["/system/bin/cmd", "location", "providers", "add-test-provider", "gps"],
+        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        LXC + ["/system/bin/cmd", "location", "providers", "set-test-provider-enabled", "gps", "true"],
+        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def push_android_fix(lat: float, lon: float, alt: float) -> None:
+    subprocess.run(
+        LXC + [
+            "/system/bin/cmd", "location", "providers", "set-test-provider-location",
+            "gps", "--location", f"{lat:.6f},{lon:.6f}",
+        ],
+        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def main() -> int:
+    mode = sys.argv[1] if len(sys.argv) > 1 else "once"
+    if mode == "once":
+        fix = query_geoclue_position()
+        if not fix:
+            print("hybrisdroid-location: no fix available (GPS/MLSDB idle or no lock)")
+            return 0
+        print(f"lat={fix[0]:.6f} lon={fix[1]:.6f} alt={fix[2]:.1f}")
+        return 0
+
+    if mode == "daemon":
+        enable_android_test_provider()
+        print("hybrisdroid-location: daemon started (Sailfish Geoclue -> Android gps)", flush=True)
+        last: tuple[float, float] | None = None
+        while True:
+            fix = query_geoclue_position()
+            if fix:
+                key = (round(fix[0], 5), round(fix[1], 5))
+                if key != last:
+                    push_android_fix(*fix)
+                    last = key
+                    print(f"hybrisdroid-location: fix {fix[0]:.5f},{fix[1]:.5f}", flush=True)
+            time.sleep(5.0)
+
+    print("Usage: hybrisdroid-location [once|daemon]", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Minimal zero-dependency Wayland clipboard bridge for Sailfish Lipstick.
+
+Uses Sailfish Lipstick's wl_data_device_manager v1 directly over
+/run/display/wayland-0 (no wl-copy / wl-paste binaries required on Sailfish OS)
+so text can be placed onto Sailfish's native clipboard.
+
+Usage:
+  hybrisdroid-clipboard set "hello world"
+  echo "hello" | hybrisdroid-clipboard set
+"""
+import os
+import select
+import socket
+import struct
+import sys
+
+WAYLAND_SOCK = os.environ.get("HOST_WAYLAND_SOCKET", "/run/display/wayland-0")
+MIME_UTF8 = b"text/plain;charset=utf-8\x00"
+
+
+def _pad(b: bytes) -> bytes:
+    rem = len(b) % 4
+    return b + (b"\x00" * (4 - rem) if rem else b"")
+
+
+def _wl_str(s: bytes) -> bytes:
+    if not s.endswith(b"\x00"):
+        s += b"\x00"
+    return struct.pack("<I", len(s)) + _pad(s)
+
+
+def _msg(oid: int, op: int, payload: bytes = b"") -> bytes:
+    size = 8 + len(payload)
+    return struct.pack("<II", oid, (size << 16) | op) + payload
+
+
+def _send_fd(sock: socket.socket, data: bytes, fd: int) -> None:
+    sock.sendmsg([data], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", fd))])
+
+
+def set_clipboard_text(text: str, hold_seconds: float = 10.0) -> int:
+    data = text.encode("utf-8")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(WAYLAND_SOCK)
+    sock.setblocking(False)
+
+    next_id = 2
+    reg_id = next_id; next_id += 1
+    sync_id = next_id; next_id += 1
+    sock.sendall(_msg(1, 1, struct.pack("<I", reg_id)))   # get_registry
+    sock.sendall(_msg(1, 0, struct.pack("<I", sync_id)))  # sync
+
+    globals_found: dict[str, tuple[int, int]] = {}
+    inbuf = b""
+    synced = False
+    while not synced:
+        r, _, _ = select.select([sock], [], [], 2.0)
+        if not r:
+            break
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        inbuf += chunk
+        off = 0
+        while off + 8 <= len(inbuf):
+            oid, sop = struct.unpack_from("<II", inbuf, off)
+            sz, op = sop >> 16, sop & 0xFFFF
+            if off + sz > len(inbuf):
+                break
+            p = inbuf[off + 8 : off + sz]
+            if oid == reg_id and op == 0 and len(p) >= 12:
+                name, slen = struct.unpack_from("<II", p, 0)
+                pad = (slen + 3) & ~3
+                iface = p[8 : 8 + slen - 1].decode("utf-8", "ignore")
+                ver = struct.unpack_from("<I", p, 8 + pad)[0]
+                globals_found[iface] = (name, ver)
+            elif oid == sync_id and op == 0:
+                synced = True
+            off += sz
+        inbuf = inbuf[off:]
+
+    if "wl_data_device_manager" not in globals_found or "wl_seat" not in globals_found:
+        sys.stderr.write("hybrisdroid-clipboard: missing wl_data_device_manager or wl_seat\n")
+        return 1
+
+    ddm_name, _ = globals_found["wl_data_device_manager"]
+    seat_name, seat_ver = globals_found["wl_seat"]
+
+    def bind(name: int, iface: str, ver: int) -> int:
+        nonlocal next_id
+        nid = next_id; next_id += 1
+        payload = struct.pack("<I", name) + _wl_str(iface.encode()) + struct.pack("<II", ver, nid)
+        sock.sendall(_msg(reg_id, 0, payload))
+        return nid
+
+    ddm_id = bind(ddm_name, "wl_data_device_manager", 1)
+    seat_id = bind(seat_name, "wl_seat", min(seat_ver, 3))
+    dev_id = next_id; next_id += 1
+    src_id = next_id; next_id += 1
+    sock.sendall(_msg(ddm_id, 1, struct.pack("<II", dev_id, seat_id)))  # get_data_device
+    sock.sendall(_msg(ddm_id, 0, struct.pack("<I", src_id)))            # create_data_source
+    sock.sendall(_msg(src_id, 0, _wl_str(MIME_UTF8)))                   # offer mime
+    sock.sendall(_msg(dev_id, 1, struct.pack("<II", src_id, 0)))        # set_selection (serial=0)
+
+    # Serve wl_data_source.send(mime, fd) requests until cancelled or timeout
+    end = select.select
+    import time
+    deadline = time.monotonic() + hold_seconds
+    while time.monotonic() < deadline:
+        r, _, _ = end([sock], [], [], 0.25)
+        if not r:
+            continue
+        fds_in = []
+        chunk, ancdata, _, _ = sock.recvmsg(4096, socket.CMSG_SPACE(4))
+        for level, ctype, cdata in ancdata:
+            if level == socket.SOL_SOCKET and ctype == socket.SCM_RIGHTS:
+                fds_in.append(struct.unpack("i", cdata[:4])[0])
+        if not chunk:
+            break
+        inbuf += chunk
+        off = 0
+        while off + 8 <= len(inbuf):
+            oid, sop = struct.unpack_from("<II", inbuf, off)
+            sz, op = sop >> 16, sop & 0xFFFF
+            if off + sz > len(inbuf):
+                break
+            if oid == src_id and op == 1 and fds_in:  # send
+                out_fd = fds_in.pop(0)
+                try:
+                    os.write(out_fd, data)
+                finally:
+                    os.close(out_fd)
+            elif oid == src_id and op == 2:  # cancelled
+                return 0
+            off += sz
+        inbuf = inbuf[off:]
+    sock.close()
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] != "set":
+        print("Usage: hybrisdroid-clipboard set [text]", file=sys.stderr)
+        return 1
+    text = sys.argv[2] if len(sys.argv) >= 3 else sys.stdin.read()
+    return set_clipboard_text(text)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

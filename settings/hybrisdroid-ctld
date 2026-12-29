@@ -93,6 +93,14 @@ class HybrisDroidControl(dbus.service.Object):
         )
         return r.returncode == 0
 
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="b")
+    def Nav(self, key):
+        k = str(key).strip().lower()
+        if k not in ("back", "home", "recents", "menu", "wakeup"):
+            return False
+        r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-nav"), k], check=False)
+        return r.returncode == 0
+
 
 def main() -> int:
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
