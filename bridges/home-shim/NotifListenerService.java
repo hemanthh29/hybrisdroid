@@ -1,0 +1,147 @@
+package org.hybrisdroid.home;
+
+import android.app.ActivityOptions;
+import android.app.Notification;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Build;
+import android.os.Bundle;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+import android.util.Log;
+
+import org.json.JSONObject;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Headless NotificationListenerService for HybrisDroid.
+ *
+ * Replaces polling `dumpsys notification` with instant event delivery AND
+ * stores each notification's live PendingIntent (contentIntent) so tapping
+ * a notification banner on Sailfish OS jumps straight into the exact chat,
+ * email, or thread instead of just opening the app launcher icon.
+ */
+public class NotifListenerService extends NotificationListenerService {
+    private static final String TAG = "HybrisDroidNotif";
+    private static final String ACTION_OPEN = "org.hybrisdroid.home.OPEN_NOTIF";
+
+    private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
+    private static final Map<String, PendingIntent> ID_TO_INTENT = new ConcurrentHashMap<>();
+    private static final Map<String, String> KEY_TO_ID = new ConcurrentHashMap<>();
+
+    private final BroadcastReceiver openReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !ACTION_OPEN.equals(intent.getAction())) return;
+            String id = intent.getStringExtra("id");
+            if (id == null) return;
+            PendingIntent pi = ID_TO_INTENT.get(id);
+            if (pi == null) {
+                Log.w(TAG, "OPEN missing id=" + id);
+                return;
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    ActivityOptions opts = ActivityOptions.makeBasic();
+                    // ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED == 1
+                    ActivityOptions.class.getMethod("setPendingIntentBackgroundActivityStartMode", int.class)
+                        .invoke(opts, 1);
+                    pi.send(context, 0, null, null, null, null, opts.toBundle());
+                } else {
+                    pi.send();
+                }
+                Log.i(TAG, "OPEN ok id=" + id);
+            } catch (Throwable t) {
+                Log.w(TAG, "OPEN fail id=" + id + ": " + t.getMessage());
+            }
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        IntentFilter filter = new IntentFilter(ACTION_OPEN);
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                // Context.RECEIVER_EXPORTED == 2
+                Context.class.getMethod("registerReceiver", BroadcastReceiver.class, IntentFilter.class, int.class)
+                    .invoke(this, openReceiver, filter, 2);
+            } catch (Throwable t) {
+                registerReceiver(openReceiver, filter);
+            }
+        } else {
+            registerReceiver(openReceiver, filter);
+        }
+        Log.i(TAG, "READY");
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            unregisterReceiver(openReceiver);
+        } catch (Throwable ignored) {}
+        super.onDestroy();
+    }
+
+    @Override
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn == null) return;
+        Notification n = sbn.getNotification();
+        if (n == null) return;
+        if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+
+        String pkg = sbn.getPackageName();
+        String key = sbn.getKey();
+        if (pkg == null || key == null) return;
+
+        Bundle extras = n.extras;
+        CharSequence titleCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TITLE) : null;
+        CharSequence textCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TEXT) : null;
+        if (textCs == null && extras != null) {
+            textCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        }
+        if (textCs == null) {
+            textCs = n.tickerText;
+        }
+        String title = titleCs != null ? titleCs.toString().trim() : "";
+        String text = textCs != null ? textCs.toString().trim() : "";
+        if (title.isEmpty() && text.isEmpty()) return;
+
+        String id = KEY_TO_ID.get(key);
+        if (id == null) {
+            id = String.valueOf(NEXT_ID.getAndIncrement());
+            KEY_TO_ID.put(key, id);
+        }
+        if (n.contentIntent != null) {
+            ID_TO_INTENT.put(id, n.contentIntent);
+        }
+
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("id", id);
+            obj.put("pkg", pkg);
+            obj.put("title", title);
+            obj.put("text", text);
+            obj.put("when", n.when);
+            obj.put("has_intent", n.contentIntent != null);
+            Log.i(TAG, "POST " + obj.toString());
+        } catch (Throwable t) {
+            Log.w(TAG, "POST err: " + t.getMessage());
+        }
+    }
+
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn) {
+        if (sbn == null || sbn.getKey() == null) return;
+        String id = KEY_TO_ID.remove(sbn.getKey());
+        if (id != null) {
+            ID_TO_INTENT.remove(id);
+        }
+    }
+}
