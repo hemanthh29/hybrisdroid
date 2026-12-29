@@ -524,6 +524,13 @@ class HybrisDroidComposerHal final : public ComposerHal {
                     std::string title = sp == std::string::npos ? app_id : rest.substr(sp + 1);
                     if (!app_id.empty()) {
                         mWl.raiseWindow(app_id, title);
+                        // Force SurfaceFlinger to immediately attach a buffer to the new
+                        // wl_surface even if the Android app is idle (Wayland won't map a
+                        // bufferless surface).
+                        std::lock_guard<std::mutex> lock(mCallbackMutex);
+                        if (mCallback) {
+                            mCallback->onRefresh(kPrimaryDisplay);
+                        }
                     }
                 } else if (cmd.rfind("CLOSE ", 0) == 0) {
                     std::string app_id = cmd.substr(6);
