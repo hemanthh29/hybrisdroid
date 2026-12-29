@@ -8,9 +8,11 @@ import os
 import re
 import subprocess
 import sys
+import zipfile
 
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
+ICON_DIR = "/home/defaultuser/.local/share/icons/hybrisdroid"
 LAUNCH_BIN = "/home/.hybrisdroid/bin/hybrisdroid-launch"
 DEFAULT_ICON = "icon-launcher-other"
 
@@ -70,20 +72,91 @@ def query_activities() -> list[tuple[str, str]]:
     return sorted(apps.items())
 
 
+def get_container_pid() -> str | None:
+    try:
+        pid = subprocess.check_output(
+            ["lxc-info", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "-p", "-H"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return pid if pid.isdigit() else None
+    except Exception:
+        return None
+
+
+def extract_icon(pkg: str, container_pid: str | None) -> str:
+    """Extract highest-DPI raster launcher PNG from APK when available."""
+    if not container_pid:
+        return DEFAULT_ICON
+    try:
+        out = subprocess.check_output(
+            LXC + ["/system/bin/pm", "path", pkg],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        return DEFAULT_ICON
+    apk_rel = ""
+    for line in out.splitlines():
+        if line.startswith("package:"):
+            apk_rel = line.split(":", 1)[1].strip().lstrip("/")
+            if apk_rel.endswith("base.apk") or "split_" not in apk_rel:
+                break
+    if not apk_rel:
+        return DEFAULT_ICON
+    host_apk = f"/proc/{container_pid}/root/{apk_rel}"
+    if not os.path.exists(host_apk):
+        return DEFAULT_ICON
+    try:
+        with zipfile.ZipFile(host_apk, "r") as z:
+            candidates = [
+                n for n in z.namelist()
+                if n.endswith(".png") and "mipmap" in n and "ic_launcher" in n
+            ]
+            if not candidates:
+                return DEFAULT_ICON
+            # Prefer highest DPI
+            order = ("xxxhdpi", "xxhdpi", "xhdpi", "hdpi", "mdpi")
+            def score(name: str) -> int:
+                for idx, tag in enumerate(order):
+                    if tag in name:
+                        return idx
+                return len(order)
+            candidates.sort(key=score)
+            best = candidates[0]
+            os.makedirs(ICON_DIR, exist_ok=True)
+            out_path = os.path.join(ICON_DIR, f"{pkg}.png")
+            with z.open(best) as src, open(out_path, "wb") as dst:
+                dst.write(src.read())
+            os.chmod(out_path, 0o644)
+            try:
+                os.chown(out_path, 100000, 100000)
+            except PermissionError:
+                pass
+            return out_path
+    except Exception:
+        return DEFAULT_ICON
+
+
 def main() -> int:
     os.makedirs(DESKTOP_DIR, exist_ok=True)
+    container_pid = get_container_pid()
     apps = query_activities()
     active_files = set()
+    extracted = 0
 
     for pkg, cmp_name in apps:
         fname = f"hybrisdroid-{pkg}.desktop"
         path = os.path.join(DESKTOP_DIR, fname)
         active_files.add(fname)
+        icon = extract_icon(pkg, container_pid)
+        if icon != DEFAULT_ICON:
+            extracted += 1
         content = (
             "[Desktop Entry]\n"
             "Type=Application\n"
             f"Name={friendly_name(pkg)}\n"
-            f"Icon={DEFAULT_ICON}\n"
+            f"Icon={icon}\n"
             f"Exec={LAUNCH_BIN} {cmp_name}\n"
             "X-Nemo-Application-Type=no-invoker\n"
             f"X-HybrisDroid-Package={pkg}\n"
@@ -117,7 +190,7 @@ def main() -> int:
         except OSError:
             pass
 
-    print(f"hybrisdroid-app-sync: synced {len(apps)} apps, removed {removed} stale")
+    print(f"hybrisdroid-app-sync: synced {len(apps)} apps ({extracted} icons extracted), removed {removed} stale")
     return 0
 
 
