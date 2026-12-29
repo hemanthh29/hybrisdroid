@@ -7,7 +7,9 @@
 2. Monitors Android InputMethodManager text-field focus transitions and
    shows/hides Sailfish Maliit keyboard automatically over P2P D-Bus.
 """
+import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -15,7 +17,38 @@ import time
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
 KBD_BIN = "/home/.hybrisdroid/bin/hybrisdroid-keyboard"
+NAV_BIN = "/home/.hybrisdroid/bin/hybrisdroid-nav"
+LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
+CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
+
+
+def launch_server(stop_event: threading.Event) -> None:
+    """Allow defaultuser (Sailfish app grid) to launch Android apps safely."""
+    os.makedirs(os.path.dirname(LAUNCH_SOCK), exist_ok=True)
+    if os.path.exists(LAUNCH_SOCK):
+        os.remove(LAUNCH_SOCK)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.bind(LAUNCH_SOCK)
+        os.chmod(LAUNCH_SOCK, 0o660)
+        try:
+            os.chown(LAUNCH_SOCK, 0, 100000)  # root:defaultuser
+        except PermissionError:
+            pass
+        s.settimeout(0.5)
+        while not stop_event.is_set():
+            try:
+                data = s.recv(512).decode("utf-8", errors="ignore").strip()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not CMP_RE.match(data):
+                continue
+            pkg = data.split("/", 1)[0]
+            subprocess.run([WM_BIN, "window", pkg, pkg], check=False)
+            subprocess.run([NAV_BIN, "wakeup"], check=False)
+            subprocess.run(LXC + ["/system/bin/am", "start", "-n", data], check=False)
 
 
 def ime_watcher(stop_event: threading.Event) -> None:
@@ -50,8 +83,8 @@ def ime_watcher(stop_event: threading.Event) -> None:
 
 def main() -> int:
     stop_event = threading.Event()
-    ime_thread = threading.Thread(target=ime_watcher, args=(stop_event,), daemon=True)
-    ime_thread.start()
+    threading.Thread(target=ime_watcher, args=(stop_event,), daemon=True).start()
+    threading.Thread(target=launch_server, args=(stop_event,), daemon=True).start()
 
     proc = subprocess.Popen(
         LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I"],

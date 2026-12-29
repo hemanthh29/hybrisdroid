@@ -1,31 +1,39 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Launch an Android component from the Sailfish OS app grid (as defaultuser) or root.
 
-CMP="${1:-}"
-if [ -z "$CMP" ]; then
-    echo "Usage: $0 <package/activity>" >&2
-    exit 2
-fi
+When invoked as non-root (defaultuser), sends the validated component name to
+the root-owned /run/hybrisdroid/launch.sock handled by hybrisdroid-watcher.
+"""
+import os
+import re
+import socket
+import subprocess
+import sys
 
-LXC_BASE="/home/.hybrisdroid/lxc"
-LXC_NAME="hybrisdroid"
-LXC="lxc-attach -P $LXC_BASE -n $LXC_NAME --"
+LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
+CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 
-state="$(lxc-info -P "$LXC_BASE" -n "$LXC_NAME" -s 2>/dev/null | awk '{print $2}' || true)"
-if [ "$state" != "RUNNING" ]; then
-    /home/.hybrisdroid/bin/hybrisdroid-start
-    sleep 2
-fi
 
-if ! $LXC /system/bin/pidof zygote64 >/dev/null 2>&1; then
-    $LXC /system/bin/setprop ctl.start zygote
-    for _ in $(seq 1 30); do
-        [ "$($LXC /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')" = "1" ] && break
-        sleep 1
-    done
-fi
+def main() -> int:
+    if len(sys.argv) != 2 or not CMP_RE.match(sys.argv[1]):
+        sys.stderr.write(f"Usage: {sys.argv[0]} <package/activity>\n")
+        return 2
+    cmp_name = sys.argv[1]
 
-PKG="${CMP%%/*}"
-/home/.hybrisdroid/bin/hybrisdroid-wm window "$PKG" "$PKG" 2>/dev/null || true
-/home/.hybrisdroid/bin/hybrisdroid-nav wakeup 2>/dev/null || $LXC /system/bin/input keyevent 224 >/dev/null 2>&1 || true
-exec $LXC /system/bin/am start -n "$CMP"
+    if os.geteuid() != 0:
+        if not os.path.exists(LAUNCH_SOCK):
+            sys.stderr.write("hybrisdroid-launch: launch socket unavailable (start hybrisdroid-watcher)\n")
+            return 1
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(cmp_name.encode("utf-8"), LAUNCH_SOCK)
+        return 0
+
+    pkg = cmp_name.split("/", 1)[0]
+    subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-wm", "window", pkg, pkg], check=False)
+    subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-nav", "wakeup"], check=False)
+    return subprocess.call(LXC + ["/system/bin/am", "start", "-n", cmp_name])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
