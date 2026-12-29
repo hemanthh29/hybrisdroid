@@ -115,6 +115,33 @@ class HybrisDroidControl(dbus.service.Object):
         r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-camera"), cmd], check=False)
         return r.returncode == 0
 
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="i")
+    def GetRefreshRate(self):
+        try:
+            out = subprocess.check_output(
+                ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--",
+                 "/system/bin/settings", "get", "system", "peak_refresh_rate"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            ).strip()
+            val = int(float(out))
+            return 60 if val <= 60 else 120
+        except Exception:
+            return 120
+
+    @dbus.service.method(BUS_NAME, in_signature="i", out_signature="b")
+    def SetRefreshRate(self, rate):
+        rval = "60.0" if int(rate) <= 60 else "120.0"
+        ok = True
+        for key in ("peak_refresh_rate", "min_refresh_rate"):
+            r = subprocess.run(
+                ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--",
+                 "/system/bin/settings", "put", "system", key, rval],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if r.returncode != 0:
+                ok = False
+        return ok
+
 
 def main() -> int:
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)

@@ -7,6 +7,7 @@ Page {
 
     property bool running: false
     property bool cameraAndroid: false
+    property bool highRefresh: true
     property bool busy: false
     property string ramText: "—"
     property string ipText: "—"
@@ -30,6 +31,9 @@ Page {
             if (root.running) {
                 ctl.call("GetCameraMode", [], function(enabled) {
                     root.cameraAndroid = !!enabled
+                })
+                ctl.call("GetRefreshRate", [], function(hz) {
+                    root.highRefresh = (hz >= 90)
                 })
             } else {
                 root.cameraAndroid = false
@@ -148,6 +152,29 @@ Page {
 
             SectionHeader {
                 text: "Android"
+            }
+
+            TextSwitch {
+                text: "120 Hz display"
+                description: root.highRefresh
+                    ? "120 Hz • smoother scrolling and animations"
+                    : "60 Hz • saves battery"
+                checked: root.highRefresh
+                enabled: root.running && !root.busy
+                onClicked: {
+                    var target = root.highRefresh ? 60 : 120
+                    root.statusNote = "Switching to " + target + " Hz..."
+                    ctl.call("SetRefreshRate", [target], function(ok) {
+                        if (ok) {
+                            root.highRefresh = (target === 120)
+                            root.statusNote = "Display set to " + target + " Hz"
+                        } else {
+                            root.statusNote = "Failed to switch refresh rate"
+                        }
+                    }, function(err) {
+                        root.statusNote = "Error: " + err
+                    })
+                }
             }
 
             ButtonLayout {

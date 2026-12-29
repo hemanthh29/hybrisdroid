@@ -54,12 +54,19 @@ using android::hardware::graphics::composer::V2_1::hal::ComposerHal;
 namespace {
 
 constexpr Display kPrimaryDisplay = 1;
-constexpr Config kDefaultConfig = 1;
+constexpr Config kConfig60 = 1;
+constexpr Config kConfig120 = 2;
+constexpr Config kDefaultConfig = kConfig120;
 constexpr int32_t kWidth = 1080;
 constexpr int32_t kHeight = 2400;
-constexpr int32_t kVsyncPeriodNs = 16666666;  // 60 Hz
-constexpr int32_t kDpiX = 391000;             // ~391 dpi * 1000
+constexpr int32_t kVsync60Ns = 16666666;   // 60 Hz
+constexpr int32_t kVsync120Ns = 8333333;   // 120 Hz
+constexpr int32_t kDpiX = 391000;          // ~391 dpi * 1000
 constexpr int32_t kDpiY = 391000;
+
+static int32_t vsyncNsForConfig(Config cfg) {
+    return cfg == kConfig120 ? kVsync120Ns : kVsync60Ns;
+}
 
 constexpr const char* kWaylandSocket = "/run/xdg/wayland-0";
 constexpr const char* kInputSocket = "/dev/socket/hybrisdroid_input";
@@ -164,7 +171,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
 
     Error getActiveConfig(Display display, Config* outConfig) override {
         if (display != kPrimaryDisplay) return Error::BAD_DISPLAY;
-        *outConfig = kDefaultConfig;
+        *outConfig = mActiveConfig.load();
         return Error::NONE;
     }
 
@@ -186,7 +193,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
     Error getDisplayAttribute(Display display, Config config, IComposerClient::Attribute attr,
                               int32_t* outValue) override {
         if (display != kPrimaryDisplay) return Error::BAD_DISPLAY;
-        if (config != kDefaultConfig) return Error::BAD_CONFIG;
+        if (config != kConfig60 && config != kConfig120) return Error::BAD_CONFIG;
         switch (attr) {
             case IComposerClient::Attribute::WIDTH:
                 *outValue = kWidth;
@@ -195,7 +202,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
                 *outValue = kHeight;
                 return Error::NONE;
             case IComposerClient::Attribute::VSYNC_PERIOD:
-                *outValue = kVsyncPeriodNs;
+                *outValue = vsyncNsForConfig(config);
                 return Error::NONE;
             case IComposerClient::Attribute::DPI_X:
                 *outValue = kDpiX;
@@ -210,7 +217,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
 
     Error getDisplayConfigs(Display display, hidl_vec<Config>* outConfigs) override {
         if (display != kPrimaryDisplay) return Error::BAD_DISPLAY;
-        *outConfigs = {kDefaultConfig};
+        *outConfigs = {kConfig60, kConfig120};
         return Error::NONE;
     }
 
@@ -244,7 +251,11 @@ class HybrisDroidComposerHal final : public ComposerHal {
 
     Error setActiveConfig(Display display, Config config) override {
         if (display != kPrimaryDisplay) return Error::BAD_DISPLAY;
-        return config == kDefaultConfig ? Error::NONE : Error::BAD_CONFIG;
+        if (config != kConfig60 && config != kConfig120) return Error::BAD_CONFIG;
+        mActiveConfig.store(config);
+        mActiveVsyncNs.store(vsyncNsForConfig(config));
+        ALOGI("HybrisDroidRefresh: %s", config == kConfig120 ? "120Hz" : "60Hz");
+        return Error::NONE;
     }
 
     Error setColorMode(Display display, ColorMode /*mode*/) override {
@@ -442,7 +453,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
         if (!mVsyncRunning.compare_exchange_strong(expected, true)) return;
         mVsyncThread = std::thread([this]() {
             while (mVsyncRunning.load()) {
-                std::this_thread::sleep_for(std::chrono::nanoseconds(kVsyncPeriodNs));
+                std::this_thread::sleep_for(std::chrono::nanoseconds(mActiveVsyncNs.load()));
                 auto now = std::chrono::steady_clock::now().time_since_epoch();
                 int64_t ts = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
                 std::lock_guard<std::mutex> lock(mCallbackMutex);
@@ -571,6 +582,8 @@ class HybrisDroidComposerHal final : public ComposerHal {
     std::thread mWlThread;
     std::thread mWmThread;
     std::atomic<uint64_t> mFramesPresented{0};
+    std::atomic<Config> mActiveConfig{kDefaultConfig};
+    std::atomic<int32_t> mActiveVsyncNs{vsyncNsForConfig(kDefaultConfig)};
 
     std::atomic<bool> mVsyncRunning{false};
     std::thread mVsyncThread;
