@@ -190,6 +190,13 @@ class Client {
         return surf;
     }
 
+    // Force Sailfish Lipstick to raise an app card to the foreground by recreating its
+    // wl_shell_surface (wl_shell v1 has no activate/raise request). Zero duplicate cards.
+    uint32_t raiseWindow(const std::string& app_id, const std::string& title) {
+        closeWindow(app_id);
+        return ensureWindow(app_id, title);
+    }
+
     void closeWindow(const std::string& app_id) {
         std::lock_guard<std::mutex> lock(mSendMu);
         auto it = mWindows.find(app_id);

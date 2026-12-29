@@ -46,7 +46,7 @@ def launch_server(stop_event: threading.Event) -> None:
             if not CMP_RE.match(data):
                 continue
             pkg = data.split("/", 1)[0]
-            subprocess.run([WM_BIN, "window", pkg, pkg], check=False)
+            subprocess.run([WM_BIN, "raise", pkg, pkg], check=False)
             subprocess.run([NAV_BIN, "wakeup"], check=False)
             subprocess.run(LXC + ["/system/bin/am", "start", "-n", data], check=False)
 

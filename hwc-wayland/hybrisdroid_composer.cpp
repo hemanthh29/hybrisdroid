@@ -517,6 +517,14 @@ class HybrisDroidComposerHal final : public ComposerHal {
                     if (!app_id.empty()) {
                         mWl.ensureWindow(app_id, title);
                     }
+                } else if (cmd.rfind("RAISE ", 0) == 0) {
+                    std::string rest = cmd.substr(6);
+                    size_t sp = rest.find(' ');
+                    std::string app_id = sp == std::string::npos ? rest : rest.substr(0, sp);
+                    std::string title = sp == std::string::npos ? app_id : rest.substr(sp + 1);
+                    if (!app_id.empty()) {
+                        mWl.raiseWindow(app_id, title);
+                    }
                 } else if (cmd.rfind("CLOSE ", 0) == 0) {
                     std::string app_id = cmd.substr(6);
                     if (!app_id.empty()) {
