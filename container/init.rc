@@ -175,6 +175,18 @@ service hybrisdroid_dnsresolver /data/local/tmp/hybrisdroid-dnsresolver
     group root net_admin
     disabled
 
+service hybrisdroid_omx /vendor/bin/hw/android.hardware.media.omx@1.0-service
+    class core
+    user mediacodec
+    group camera drmrpc mediadrm
+    disabled
+
+service hybrisdroid_swcodec /apex/com.android.media.swcodec/bin/mediaswcodec
+    class core
+    user mediacodec
+    group camera drmrpc mediadrm
+    disabled
+
 service hybrisdroid_audio /vendor/bin/hw/android.hardware.audio.service
     setenv PULSE_RUNTIME_PATH /run/xdg/pulse
     class core
