@@ -135,7 +135,13 @@ static int out_get_next_write_timestamp(const struct audio_stream_out* s, int64_
 }
 static int out_get_presentation_position(const struct audio_stream_out* s, uint64_t* frames,
                                          struct timespec* timestamp) {
-    if (frames) *frames = ((const struct hd_stream_out*)s)->written_frames;
+    const struct hd_stream_out* out = (const struct hd_stream_out*)s;
+    uint64_t lat_ms = out->dev->measured_latency_ms;
+    if (lat_ms < 5 || lat_ms > 250) lat_ms = 50;
+    uint64_t lat_frames = (lat_ms * out->sample_rate) / 1000ULL;
+    if (frames) {
+        *frames = out->written_frames > lat_frames ? (out->written_frames - lat_frames) : 0;
+    }
     if (timestamp) clock_gettime(CLOCK_MONOTONIC, timestamp);
     return 0;
 }
