@@ -140,10 +140,9 @@ service hybrisdroid_health /vendor/bin/hw/android.hardware.health-service.qti
     group system
     disabled
 
-service hybrisdroid_vibrator /vendor/bin/hw/vendor.qti.hardware.vibrator.service
-    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+service hybrisdroid_vibrator /data/local/tmp/hybrisdroid-vibrator
     class core
-    user root
+    user system
     group system
     disabled
 

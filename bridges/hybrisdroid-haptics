@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Sailfish OS host ngfd haptics bridge for HybrisDroid.
+
+Listens on the container's /dev/socket/hybrisdroid_vibrator (AF_UNIX SOCK_DGRAM)
+and forwards Android IVibrator events directly to Sailfish OS ngfd over the
+system D-Bus (com.nokia.NonGraphicFeedback1.Play), keeping Sailfish as the
+single owner of the vibration motor.
+"""
+import os
+import socket
+import subprocess
+import sys
+
+try:
+    import dbus
+except ImportError:
+    sys.stderr.write("hybrisdroid-haptics: python3-dbus not installed\n")
+    raise SystemExit(1)
+
+LXC_BASE = "/home/.hybrisdroid/lxc"
+LXC_NAME = "hybrisdroid"
+REL_SOCK = "dev/socket/hybrisdroid_vibrator"
+
+NGFD_DEST = "com.nokia.NonGraphicFeedback1.Backend"
+NGFD_PATH = "/com/nokia/NonGraphicFeedback1"
+NGFD_IFACE = "com.nokia.NonGraphicFeedback1"
+
+EFFECT_MAP = {
+    "CLICK": "feedback_press",
+    "TICK": "feedback_press_weak",
+    "TEXTURE_TICK": "feedback_press_weak",
+    "THUD": "feedback_press_strong",
+    "POP": "feedback_press",
+    "HEAVY_CLICK": "feedback_press_strong",
+    "DOUBLE_CLICK": "feedback_alert",
+}
+
+
+def get_sock_path() -> str:
+    pid = subprocess.check_output(
+        ["lxc-info", "-P", LXC_BASE, "-n", LXC_NAME, "-p", "-H"],
+        text=True,
+    ).strip()
+    if not pid.isdigit():
+        raise RuntimeError("hybrisdroid container is not running")
+    return f"/proc/{pid}/root/{REL_SOCK}"
+
+
+def main() -> int:
+    sock_path = get_sock_path()
+    if os.path.exists(sock_path):
+        os.remove(sock_path)
+
+    bus = dbus.SystemBus()
+    active_eid = 0
+
+    def play_event(event: str) -> None:
+        nonlocal active_eid
+        try:
+            active_eid = int(bus.call_blocking(
+                NGFD_DEST, NGFD_PATH, NGFD_IFACE, "Play", "sa{sv}", (event, {})
+            ))
+        except Exception as exc:
+            print(f"hybrisdroid-haptics: ngfd Play({event}) error: {exc}", flush=True)
+
+    def stop_active() -> None:
+        nonlocal active_eid
+        if not active_eid:
+            return
+        try:
+            bus.call_blocking(
+                NGFD_DEST, NGFD_PATH, NGFD_IFACE, "Stop", "u", (dbus.UInt32(active_eid),)
+            )
+        except Exception:
+            pass
+        active_eid = 0
+
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    srv.bind(sock_path)
+    os.chmod(sock_path, 0o666)
+    print(f"hybrisdroid-haptics: listening on {sock_path}", flush=True)
+
+    try:
+        while True:
+            data = srv.recv(128).decode("utf-8", errors="ignore").strip()
+            if not data:
+                continue
+            if data == "OFF":
+                stop_active()
+            elif data.startswith("ON "):
+                try:
+                    ms = int(data.split(" ", 1)[1])
+                except ValueError:
+                    ms = 40
+                if ms <= 25:
+                    play_event("feedback_press_weak")
+                elif ms <= 80:
+                    play_event("feedback_press")
+                elif ms <= 200:
+                    play_event("feedback_press_strong")
+                else:
+                    play_event("vibra")
+            elif data.startswith("EFFECT "):
+                eff = data.split(" ", 1)[1]
+                play_event(EFFECT_MAP.get(eff, "feedback_press"))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.close()
+        if os.path.exists(sock_path):
+            os.remove(sock_path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
