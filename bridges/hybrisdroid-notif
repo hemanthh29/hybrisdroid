@@ -83,6 +83,32 @@ def _trigger_open_intent(pkg: str, android_id: str, raise_card: bool = True) -> 
     threading.Thread(target=_run, daemon=True).start()
 
 
+def _sailfish_gsm_call_active() -> bool:
+    """Check Sailfish org.nemomobile.voicecall so GSM calls take priority over VoIP."""
+    try:
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
+        bus = dbus.SessionBus()
+        obj = bus.get_object("org.nemomobile.voicecall", "/")
+        props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+        active = str(props.Get("org.nemomobile.voicecall.VoiceCallManager", "activeVoiceCall"))
+        return bool(active.strip())
+    except Exception:
+        return False
+
+
+def _send_call_cmd(call_id: str, cmd: str) -> None:
+    subprocess.Popen(
+        LXC + [
+            "/system/bin/am", "broadcast",
+            "-a", "org.hybrisdroid.home.CALL_CMD",
+            "-p", "org.hybrisdroid.home",
+            "--es", "id", call_id,
+            "--es", "cmd", cmd,
+        ],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
 def _on_action_invoked(notif_id, action_key) -> None:
     nid = int(notif_id)
     akey = str(action_key)
@@ -91,6 +117,17 @@ def _on_action_invoked(notif_id, action_key) -> None:
     if not entry:
         return
     pkg, android_id, action_map = entry
+    if akey.startswith("callcmd_") and akey in action_map:
+        cid, cmd = action_map[akey].split(":", 1)
+        print(f"hybrisdroid-notif: CALL CMD id={cid} cmd={cmd}", flush=True)
+        _send_call_cmd(cid, cmd)
+        if cmd == "answer" and pkg:
+            def _raise_call() -> None:
+                subprocess.run([NAV_BIN, "wakeup"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(0.25)
+                subprocess.run([WM_BIN, "raise", pkg, pkg], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            threading.Thread(target=_raise_call, daemon=True).start()
+        return
     if akey in action_map:
         is_decline = any(w in akey.lower() for w in ("decline", "reject", "hang", "end", "dismiss"))
         _trigger_open_intent(pkg, action_map[akey], raise_card=not is_decline)
@@ -305,6 +342,79 @@ def _listener_loop() -> None:
         time.sleep(1.0)
 
 
+def _telecom_listener_loop() -> None:
+    """Follow HybrisDroidCall (Android Telecom InCallService) events."""
+    ev_re = re.compile(r"HybrisDroidCall.*:\s*EVENT\s+(\{.*\})")
+    while True:
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                LXC + ["/system/bin/logcat", "-T", "1", "-s", "HybrisDroidCall:I"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                m = ev_re.search(line)
+                if not m:
+                    continue
+                try:
+                    data = json.loads(m.group(1))
+                except Exception:
+                    continue
+                ev = str(data.get("ev", ""))
+                cid = str(data.get("id", ""))
+                pkg = str(data.get("pkg", ""))
+                caller = str(data.get("caller", "")).strip() or "Incoming call"
+                state = str(data.get("state", ""))
+                print(f"hybrisdroid-notif: TELECOM {ev} id={cid} pkg={pkg} state={state}", flush=True)
+                if state == "RINGING" and cid:
+                    if _sailfish_gsm_call_active():
+                        print(f"hybrisdroid-notif: GSM call active -> declining VoIP id={cid}", flush=True)
+                        _send_call_cmd(cid, "reject")
+                        continue
+                    app_label = pkg.rsplit(".", 1)[-1].capitalize() if pkg else "Call"
+                    try:
+                        os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
+                        bus = dbus.SessionBus()
+                        obj = bus.get_object("org.freedesktop.Notifications", "/org/freedesktop/Notifications")
+                        iface = dbus.Interface(obj, "org.freedesktop.Notifications")
+                        icon = _icon_for_pkg(pkg) if pkg else ""
+                        hints = {
+                            "x-nemo-preview-summary": caller,
+                            "x-nemo-preview-body": f"Incoming {app_label} call",
+                            "urgency": dbus.Byte(2),
+                        }
+                        if icon:
+                            hints["x-nemo-icon"] = icon
+                        actions = ["default", "Open", "callcmd_ans", "Answer", "callcmd_dec", "Decline"]
+                        nid = int(iface.Notify(
+                            app_label, dbus.UInt32(0), icon,
+                            caller, f"Incoming {app_label} call",
+                            dbus.Array(actions, signature="s"),
+                            dbus.Dictionary(hints, signature="sv"),
+                            dbus.Int32(30000),
+                        ))
+                        with _notif_lock:
+                            _notif_pkgs[nid] = (pkg, "", {
+                                "callcmd_ans": f"{cid}:answer",
+                                "callcmd_dec": f"{cid}:reject",
+                            })
+                    except Exception as exc:
+                        print(f"hybrisdroid-notif: telecom notify err: {exc}", flush=True)
+        except Exception:
+            time.sleep(2.0)
+        finally:
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        time.sleep(1.0)
+
+
 def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--test":
         send_sailfish_notification("HybrisDroid", sys.argv[2], " ".join(sys.argv[3:]))
@@ -321,6 +431,7 @@ def main() -> int:
     except Exception:
         pass
     threading.Thread(target=_listener_loop, daemon=True).start()
+    threading.Thread(target=_telecom_listener_loop, daemon=True).start()
     loop = GLib.MainLoop()
     try:
         loop.run()

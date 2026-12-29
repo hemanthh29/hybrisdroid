@@ -21,7 +21,7 @@ KEY="$HADK/build/target/product/security/testkey.pk8"
 rm -rf "$WORK"
 mkdir -p "$WORK/classes" "$WORK/dex"
 
-"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$WORK/classes" "$DIR/HomeActivity.java" "$DIR/NotifListenerService.java"
+"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$WORK/classes" "$DIR/HomeActivity.java" "$DIR/NotifListenerService.java" "$DIR/HybrisDroidInCallService.java"
 "$D8" --min-api 26 --lib "$ANDROID_JAR" --output "$WORK/dex" "$WORK/classes/org/hybrisdroid/home/"*.class
 "$AAPT2" link -I "$ANDROID_JAR" --manifest "$DIR/AndroidManifest.xml" -o "$WORK/unsigned.apk"
 (cd "$WORK/dex" && zip -q "$WORK/unsigned.apk" classes.dex)
