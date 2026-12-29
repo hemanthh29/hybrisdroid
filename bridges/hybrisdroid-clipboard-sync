@@ -48,6 +48,20 @@ def read_android_clipboard(env_args: list[str]) -> str:
     )
 
 
+def is_clipboard_ready() -> bool:
+    boot = subprocess.run(
+        LXC + ["/system/bin/getprop", "sys.boot_completed"],
+        capture_output=True, text=True, timeout=3,
+    )
+    if boot.returncode != 0 or boot.stdout.strip() != "1":
+        return False
+    svc = subprocess.run(
+        LXC + ["/system/bin/service", "check", "clipboard"],
+        capture_output=True, text=True, timeout=3,
+    )
+    return svc.returncode == 0 and "not found" not in svc.stdout and "found" in svc.stdout
+
+
 def main() -> int:
     env_args: list[str] = []
     last_text = ""
@@ -57,6 +71,9 @@ def main() -> int:
         while True:
             try:
                 if not env_args:
+                    if not is_clipboard_ready():
+                        time.sleep(2.0)
+                        continue
                     env_args = get_art_env()
                     if not env_args:
                         time.sleep(2.0)
