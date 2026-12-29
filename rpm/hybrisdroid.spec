@@ -10,10 +10,10 @@ AutoReqProv:    no
 %define debug_package %{nil}
 
 Requires:       lxc
-Requires:       python3
+Requires:       python3-base
 Requires:       python3-dbus
 Requires:       python3-gobject
-Requires:       pulseaudio-utils
+Requires:       pulseaudio
 Requires:       dnsmasq
 
 %description
