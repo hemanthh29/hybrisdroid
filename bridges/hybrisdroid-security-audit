@@ -69,7 +69,7 @@ else
     check "/dev/kmsg masked" "fail" "$kmsg_bytes bytes read"
 fi
 
-# 5. Isolated binderfs minor numbers vs host
+# 5. Isolated binderfs minor numbers vs host + max limit
 host_binder="$(stat -c '%t:%T' /dev/binder 2>/dev/null || echo 'none')"
 cont_binder="$($LXC /system/bin/stat -c '%t:%T' /dev/binder 2>/dev/null || echo 'none')"
 if [ "$host_binder" != "$cont_binder" ] && [ "$cont_binder" != "none" ]; then
@@ -77,10 +77,36 @@ if [ "$host_binder" != "$cont_binder" ] && [ "$cont_binder" != "none" ]; then
 else
     check "binderfs isolated" "fail" "host=$host_binder container=$cont_binder"
 fi
+binder_opts="$(awk '$2=="/dev/binderfs"{print $4}' /proc/mounts 2>/dev/null | head -n 1 || true)"
+if echo "$binder_opts" | grep -q 'max='; then
+    check "binderfs max limit" "ok" "$binder_opts"
+else
+    check "binderfs max limit" "fail" "missing max= ($binder_opts)"
+fi
 
-# 6. Crash reporter check
-android_crashes="$($LXC /system/bin/logcat -d -b crash 2>/dev/null | wc -l || echo -1)"
-journal_crashes="$(journalctl --since '10 minutes ago' 2>/dev/null | grep -icE 'rich-core|ANOM_ABEND|coredump|hybrisdroid.*segfault' || true)"
+# 6. Cross-app UID isolation probe (u0_aX cannot read u0_aY or keystore)
+chrome_uid="$($LXC /system/bin/stat -c '%u' /data/user/0/com.android.chrome 2>/dev/null || true)"
+if [ -n "$chrome_uid" ] && [ "$chrome_uid" -ge 10000 ] 2>/dev/null; then
+    cross_out="$(lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -u "$chrome_uid" -g "$chrome_uid" -- /system/bin/ls /data/user/0/com.android.documentsui 2>&1 || true)"
+    km_out="$(lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -u "$chrome_uid" -g "$chrome_uid" -- /system/bin/ls /data/misc/keystore 2>&1 || true)"
+    if echo "$cross_out" | grep -qi "Permission denied"; then
+        check "cross-app data isolation" "ok" "uid=$chrome_uid denied documentsui"
+    else
+        check "cross-app data isolation" "fail" "uid=$chrome_uid got: $cross_out"
+    fi
+    if echo "$km_out" | grep -qi "Permission denied"; then
+        check "keystore dir isolation" "ok" "uid=$chrome_uid denied /data/misc/keystore"
+    else
+        check "keystore dir isolation" "fail" "uid=$chrome_uid got: $km_out"
+    fi
+else
+    check "cross-app data isolation" "fail" "could not resolve com.android.chrome uid"
+fi
+
+# 7. Crash reporter check
+android_crashes="$($LXC /system/bin/logcat -d -b crash 2>/dev/null | wc -l | tr -d '[:space:]')"
+android_crashes="${android_crashes:-0}"
+journal_crashes="$(journalctl --since '10 minutes ago' --no-pager 2>/dev/null | { grep -iE 'rich-core|ANOM_ABEND|coredump|hybrisdroid.*segfault' || true; } | wc -l | tr -d '[:space:]')"
 journal_crashes="${journal_crashes:-0}"
 check "Android crash buffer" "$([ "$android_crashes" = "0" ] && echo ok || echo fail)" "lines=$android_crashes"
 check "Host journal crashes" "$([ "$journal_crashes" = "0" ] && echo ok || echo fail)" "count=$journal_crashes"
