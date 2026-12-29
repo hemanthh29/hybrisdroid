@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# HybrisDroid Security Hardening & Isolation Audit (Chapter 7)
+# Verifies UID/capability drops, binderfs isolation, exposed devices, and host health.
+set -euo pipefail
+
+LXC_BASE="/home/.hybrisdroid/lxc"
+LXC_NAME="hybrisdroid"
+LXC="lxc-attach -P $LXC_BASE -n $LXC_NAME --"
+FAIL=0
+
+check() {
+    local label="$1" cond="$2" detail="$3"
+    if [ "$cond" = "ok" ]; then
+        printf "  [PASS] %s (%s)\n" "$label" "$detail"
+    else
+        printf "  [FAIL] %s (%s)\n" "$label" "$detail"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+echo "=== HybrisDroid Chapter 7 Security Audit ==="
+
+# 1. Process privileges
+for name in droid-hal-init keystore2 hybrisdroid-keymaster; do
+    pid="$($LXC /system/bin/pidof "$name" 2>/dev/null | awk '{print $1}' || true)"
+    if [ -z "$pid" ]; then
+        check "process $name running" "fail" "not found"
+        continue
+    fi
+    uid="$($LXC /system/bin/awk '/^Uid:/{print $2}' "/proc/$pid/status" 2>/dev/null)"
+    cap="$($LXC /system/bin/awk '/^CapEff:/{print $2}' "/proc/$pid/status" 2>/dev/null)"
+    sec="$($LXC /system/bin/awk '/^Seccomp:/{print $2}' "/proc/$pid/status" 2>/dev/null)"
+    if [ "$name" = "droid-hal-init" ]; then
+        if [ "$cap" != "0000003fffffffff" ]; then
+            check "PID 1 capabilities reduced" "ok" "CapEff=$cap Seccomp=$sec"
+        else
+            check "PID 1 capabilities reduced" "fail" "full caps $cap"
+        fi
+    else
+        if [ "$uid" != "0" ] && [ "$cap" = "0000000000000000" ]; then
+            check "$name least-privilege" "ok" "uid=$uid CapEff=$cap"
+        else
+            check "$name least-privilege" "fail" "uid=$uid CapEff=$cap"
+        fi
+    fi
+done
+
+# 2. Sensitive host devices must NOT be exposed inside container
+for dev in /dev/qseecom /dev/block/sda /dev/block/bootdevice /dev/input/event0 /dev/video0; do
+    if $LXC /system/bin/test -e "$dev" 2>/dev/null; then
+        check "device $dev hidden" "fail" "EXPOSED"
+    else
+        check "device $dev hidden" "ok" "absent"
+    fi
+done
+
+# 3. Host /home/defaultuser must NOT be exposed (only shared android_storage is mounted)
+if $LXC /system/bin/test -e /home/defaultuser/.ssh 2>/dev/null || $LXC /system/bin/test -d /home/defaultuser/Documents 2>/dev/null; then
+    check "host /home/defaultuser isolated" "fail" "EXPOSED"
+else
+    check "host /home/defaultuser isolated" "ok" "absent"
+fi
+
+# 4. /dev/kmsg masked to /dev/null (no host kernel log leak)
+kmsg_bytes="$($LXC /system/bin/timeout 1 /system/bin/head -c 1 /dev/kmsg 2>/dev/null | wc -c || true)"
+if [ "$kmsg_bytes" = "0" ]; then
+    check "/dev/kmsg masked" "ok" "0 bytes leaked"
+else
+    check "/dev/kmsg masked" "fail" "$kmsg_bytes bytes read"
+fi
+
+# 5. Isolated binderfs minor numbers vs host
+host_binder="$(stat -c '%t:%T' /dev/binder 2>/dev/null || echo 'none')"
+cont_binder="$($LXC /system/bin/stat -c '%t:%T' /dev/binder 2>/dev/null || echo 'none')"
+if [ "$host_binder" != "$cont_binder" ] && [ "$cont_binder" != "none" ]; then
+    check "binderfs isolated" "ok" "host=$host_binder container=$cont_binder"
+else
+    check "binderfs isolated" "fail" "host=$host_binder container=$cont_binder"
+fi
+
+# 6. Crash reporter check
+android_crashes="$($LXC /system/bin/logcat -d -b crash 2>/dev/null | wc -l || echo -1)"
+journal_crashes="$(journalctl --since '10 minutes ago' 2>/dev/null | grep -iE 'rich-core|ANOM_ABEND|coredump|hybrisdroid.*segfault' | wc -l || echo -1)"
+check "Android crash buffer" "$([ "$android_crashes" = "0" ] && echo ok || echo fail)" "lines=$android_crashes"
+check "Host journal crashes" "$([ "$journal_crashes" = "0" ] && echo ok || echo fail)" "count=$journal_crashes"
+
+echo "=== Summary: $FAIL failure(s) ==="
+exit "$FAIL"

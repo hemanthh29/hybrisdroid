@@ -199,8 +199,8 @@ service hybrisdroid_gatekeeper /data/local/tmp/hybrisdroid-gatekeeper
 service hybrisdroid_keymaster /data/local/tmp/hybrisdroid-keymaster
     setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     class core
-    user root
-    group system
+    user keystore
+    group keystore
     disabled
 
 service hybrisdroid_keystore2 /system/bin/keystore2 /data/misc/keystore
