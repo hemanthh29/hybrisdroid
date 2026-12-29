@@ -1,0 +1,30 @@
+2
+blacklist
+reject_force_umount
+# HybrisDroid LXC seccomp denylist (Chapter 7 hardening)
+# Blocks host-affecting kernel/time/module syscalls while keeping Android 14
+# init, Zygote mount namespaces, and netbpfload (bpf) functional.
+kexec_load errno 1
+kexec_file_load errno 1
+init_module errno 1
+finit_module errno 1
+delete_module errno 1
+swapon errno 1
+swapoff errno 1
+acct errno 1
+settimeofday errno 1
+adjtimex errno 1
+clock_adjtime errno 1
+open_by_handle_at errno 1
+name_to_handle_at errno 1
+syslog errno 1
+lookup_dcookie errno 1
+kcmp errno 1
+add_key errno 1
+request_key errno 1
+keyctl errno 1
+userfaultfd errno 1
+perf_event_open errno 1
+io_uring_setup errno 1
+io_uring_enter errno 1
+io_uring_register errno 1

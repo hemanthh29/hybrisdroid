@@ -127,6 +127,8 @@ lxc.mount.auto = proc:rw sys:ro cgroup:ro
 lxc.pty.max = 1024
 # Drop host-affecting Linux capabilities not needed inside the container
 lxc.cap.drop = sys_module mac_admin mac_override sys_boot sys_time sys_rawio sys_pacct mknod audit_control
+# Seccomp denylist for PID 1 (blocks kexec/modules/swap/time/io_uring/perf/keyctl while keeping bpf & mounts)
+lxc.seccomp.profile = $CONTAINER_ROOT/hybrisdroid.seccomp
 # Allow Android apps and UI threads to adjust nice priority (fixes setThreadPriority SecurityException)
 lxc.prlimit.nice = 40
 

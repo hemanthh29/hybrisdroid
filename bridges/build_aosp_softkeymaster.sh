@@ -68,6 +68,51 @@ COMMON_FLAGS=(
 CXX_FLAGS=("${COMMON_FLAGS[@]}" -std=c++20 -fno-rtti -fno-exceptions -nostdinc++)
 C_FLAGS=("${COMMON_FLAGS[@]}" -std=c11)
 
+# Patch a build-time copy of pure_soft_keymaster_context.cpp to wrap/unwrap
+# integrity-assured blobs with HybrisDroid's AES-256-GCM helper (leaves $HADK untouched).
+PATCHED_KM_CTX="$GEN_DIR/pure_soft_keymaster_context.cpp"
+python3 - "$KM/contexts/pure_soft_keymaster_context.cpp" "$PATCHED_KM_CTX" <<'PY'
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+text = open(src_path, "r", encoding="utf-8").read()
+
+decl = """
+namespace keymaster {
+keymaster_error_t HybrisDroidSealKeyBlob(const KeymasterKeyBlob& plaintext,
+                                         KeymasterKeyBlob* sealed);
+keymaster_error_t HybrisDroidUnsealKeyBlob(const KeymasterKeyBlob& sealed,
+                                           KeymasterKeyBlob* plaintext,
+                                           bool* was_wrapped);
+}  // namespace keymaster
+"""
+anchor_inc = '#include <keymaster/contexts/pure_soft_keymaster_context.h>\n'
+assert anchor_inc in text, "missing include anchor"
+text = text.replace(anchor_inc, anchor_inc + decl, 1)
+
+old_ser = "    error = SerializeIntegrityAssuredBlob(key_material, hidden, *hw_enforced, *sw_enforced, blob);\n    if (error != KM_ERROR_OK) return error;"
+new_ser = """    KeymasterKeyBlob hd_plain;
+    error = SerializeIntegrityAssuredBlob(key_material, hidden, *hw_enforced, *sw_enforced, &hd_plain);
+    if (error != KM_ERROR_OK) return error;
+    error = HybrisDroidSealKeyBlob(hd_plain, blob);
+    if (error != KM_ERROR_OK) return error;"""
+assert old_ser in text, "missing SerializeIntegrityAssuredBlob anchor"
+text = text.replace(old_ser, new_ser, 1)
+
+old_deser = "    error =\n        DeserializeIntegrityAssuredBlob(blob, hidden, &key_material, &hw_enforced, &sw_enforced);\n    if (error != KM_ERROR_INVALID_KEY_BLOB) return constructKey();"
+new_deser = """    KeymasterKeyBlob hd_unsealed;
+    bool hd_was_wrapped = false;
+    error = HybrisDroidUnsealKeyBlob(blob, &hd_unsealed, &hd_was_wrapped);
+    if (error != KM_ERROR_OK) return error;
+    const KeymasterKeyBlob& hd_blob_ref = hd_was_wrapped ? hd_unsealed : blob;
+    error =
+        DeserializeIntegrityAssuredBlob(hd_blob_ref, hidden, &key_material, &hw_enforced, &sw_enforced);
+    if (error != KM_ERROR_INVALID_KEY_BLOB) return constructKey();"""
+assert old_deser in text, "missing DeserializeIntegrityAssuredBlob anchor"
+text = text.replace(old_deser, new_deser, 1)
+
+open(dst_path, "w", encoding="utf-8").write(text)
+PY
+
 SRCS=(
   # libcppbor
   "$HADK/system/libcppbor/src/cppbor.cpp"
@@ -128,7 +173,8 @@ SRCS=(
   # libpuresoftkeymasterdevice
   "$KM/android_keymaster/keymaster_configuration.cpp"
   "$KM/contexts/soft_attestation_context.cpp"
-  "$KM/contexts/pure_soft_keymaster_context.cpp"
+  "$PATCHED_KM_CTX"
+  "$OUT_DIR/hybrisdroid_keyblob_crypt.cpp"
   "$KM/contexts/pure_soft_remote_provisioning_context.cpp"
   "$KM/contexts/soft_keymaster_logger.cpp"
   "$KM/km_openssl/soft_keymaster_enforcement.cpp"
