@@ -266,9 +266,9 @@ def _listener_loop() -> None:
                 android_id = str(data.get("id", "")) if data.get("has_intent") else ""
                 tl = text.lower()
                 is_call = bool(data.get("is_call", False)) or (
-                    ("incoming" in tl and "call" in tl)
-                    or ("voice call" in tl and "missed" not in tl)
-                    or ("video call" in tl and "missed" not in tl)
+                    "call" in tl
+                    and "missed" not in tl
+                    and "call back" not in tl
                 )
                 extra_actions = data.get("actions") if isinstance(data.get("actions"), list) else None
                 dedup = f"{pkg}|{when}|{title}|{text}"
