@@ -52,9 +52,12 @@ def launch_server(stop_event: threading.Event) -> None:
             if not CMP_RE.match(data):
                 continue
             pkg = data.split("/", 1)[0]
-            subprocess.run([WM_BIN, "raise", f"hybrisdroid-{pkg}", pkg], check=False)
             subprocess.run([NAV_BIN, "wakeup"], check=False)
+            # Bring the Android task to front FIRST so the composer's onRefresh()
+            # doesn't paint the previous app's frame onto the newly raised card.
             subprocess.run(LXC + ["/system/bin/am", "start", "-n", data], check=False)
+            time.sleep(0.15)
+            subprocess.run([WM_BIN, "raise", pkg, pkg], check=False)
 
 
 def ime_watcher(stop_event: threading.Event) -> None:
@@ -112,7 +115,7 @@ def main() -> int:
             if not has_desktop_entry(pkg):
                 continue
             last_pkg = pkg
-            subprocess.run([WM_BIN, "window", f"hybrisdroid-{pkg}", pkg], check=False)
+            subprocess.run([WM_BIN, "window", pkg, pkg], check=False)
     except KeyboardInterrupt:
         pass
     finally:

@@ -118,6 +118,7 @@ def main() -> int:
             f"Icon={icon}\n"
             f"Exec={LAUNCH_BIN} {cmp_name}\n"
             "X-Nemo-Application-Type=no-invoker\n"
+            f"X-apkd-packageName={pkg}\n"
             f"X-HybrisDroid-Package={pkg}\n"
         )
         old = ""
