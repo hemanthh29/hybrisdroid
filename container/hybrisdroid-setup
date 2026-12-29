@@ -131,9 +131,9 @@ lxc.mount.entry = /odm odm none bind,ro,create=dir 0 0
 lxc.mount.entry = $OVL_DIR/vendor_build.prop vendor/build.prop none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/system_build.prop system/build.prop none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/odm_build.prop odm/etc/build.prop none bind,ro,create=file,optional 0 0
-# Mask host-owned QTI audio HAL with Android's built-in null stub (Sailfish owns PulseAudio/DSP)
-lxc.mount.entry = /vendor/lib64/hw/audio.primary.default.so vendor/lib64/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
-lxc.mount.entry = /vendor/lib/hw/audio.primary.default.so vendor/lib/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
+# Bind HybrisDroid PulseAudio bridge HAL (streams PCM to Sailfish PulseAudio via host hybrisdroid-audio)
+lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.64.so vendor/lib64/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.32.so vendor/lib/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
 # Mask host-owned radio features (Wi-Fi/BT/Telephony) so SystemServer skips unneeded services
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.aware.xml none bind,ro,create=file,optional 0 0

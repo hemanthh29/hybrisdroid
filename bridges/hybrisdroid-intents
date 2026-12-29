@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Forward validated http://, https://, and tel: links to Sailfish OS."""
+import re
+import subprocess
+import sys
+
+ALLOWED_RE = re.compile(r"^(https?://\S+|tel:[0-9+*#()-]+)$", re.IGNORECASE)
+
+
+def main() -> int:
+    if len(sys.argv) != 2 or not ALLOWED_RE.match(sys.argv[1]):
+        sys.stderr.write("Usage: hybrisdroid-intents <http://...|https://...|tel:...>\n")
+        return 2
+    uri = sys.argv[1]
+    return subprocess.call([
+        "su", "-", "defaultuser", "-c",
+        f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/100000/dbus/user_bus_socket "
+        f"xdg-open {subprocess.list2cmdline([uri])}",
+    ])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
