@@ -25,6 +25,8 @@ LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 SESSION_BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
 ICON_DIR = "/home/defaultuser/.local/share/icons/hybrisdroid"
 LAUNCH_BIN = "/home/.hybrisdroid/bin/hybrisdroid-launch"
+WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
+NAV_BIN = "/home/.hybrisdroid/bin/hybrisdroid-nav"
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 
 # Parse active NotificationRecords from `dumpsys notification --noredact`
@@ -69,15 +71,21 @@ def _on_action_invoked(notif_id, action_key) -> None:
         return
     pkg, android_id = entry
     if android_id:
-        subprocess.Popen(
-            LXC + [
-                "/system/bin/am", "broadcast",
-                "-a", "org.hybrisdroid.home.OPEN_NOTIF",
-                "-p", "org.hybrisdroid.home",
-                "--es", "id", android_id,
-            ],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        def _open_deep() -> None:
+            subprocess.run([NAV_BIN, "wakeup"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([WM_BIN, "freeze"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(
+                LXC + [
+                    "/system/bin/am", "broadcast",
+                    "-a", "org.hybrisdroid.home.OPEN_NOTIF",
+                    "-p", "org.hybrisdroid.home",
+                    "--es", "id", android_id,
+                ],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.20)
+            subprocess.run([WM_BIN, "raise", pkg, pkg], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=_open_deep, daemon=True).start()
         return
     cmp_name = _resolve_launch_component(pkg)
     if cmp_name:
