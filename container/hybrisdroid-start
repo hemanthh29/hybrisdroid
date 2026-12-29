@@ -60,6 +60,19 @@ if libc.mount(b"none", b"/sys/fs/cgroup", b"cgroup2", 0, None) != 0:
 elif os.path.isdir(b"/sys/fs/cgroup/lxc.payload.hybrisdroid"):
     if libc.mount(b"/sys/fs/cgroup/lxc.payload.hybrisdroid", b"/sys/fs/cgroup", None, MS_BIND, None) != 0:
         print(f"hybrisdroid-start: cgroup2 subtree bind warning errno={ctypes.get_errno()}")
+    else:
+        # Delegate container-scoped cgroup2 root + control files to system:system (1000:1000)
+        # so system_server can move forked uid_99000+ WebView renderer PIDs via cgroup.procs.
+        for cg_path, mode in [
+            (b"/sys/fs/cgroup", 0o775),
+            (b"/sys/fs/cgroup/cgroup.procs", 0o664),
+            (b"/sys/fs/cgroup/cgroup.subtree_control", 0o664),
+        ]:
+            try:
+                os.chown(cg_path, 1000, 1000)
+                os.chmod(cg_path, mode)
+            except OSError:
+                pass
 # Mount bpffs inside the container for Android 14 netbpfload / ClatCoordinator
 if libc.mount(b"none", b"/sys/fs/bpf", b"bpf", 0, None) != 0:
     print(f"hybrisdroid-start: bpf mount warning errno={ctypes.get_errno()}")
