@@ -6,15 +6,94 @@ raw 48 kHz, 16-bit stereo PCM directly to Sailfish PulseAudio via `pacat`
 so Sailfish ohmd/PulseAudio remains authoritative for routing and volume.
 """
 import os
+import re
 import socket
 import subprocess
 import sys
 import threading
+import time
 
 LXC_BASE = "/home/.hybrisdroid/lxc"
 LXC_NAME = "hybrisdroid"
+LXC = ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--"]
 REL_SOCK = "dev/socket/hybrisdroid_audio"
 REL_IN_SOCK = "dev/socket/hybrisdroid_audio_in"
+VOL_PCT_RE = re.compile(r"(\d+)%")
+
+
+def _read_sailfish_volume_pct() -> int | None:
+    try:
+        mute = subprocess.check_output(
+            ["su", "-", "defaultuser", "-c",
+             "PULSE_RUNTIME_PATH=/run/user/100000/pulse pactl get-sink-mute @DEFAULT_SINK@"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        if "yes" in mute.lower():
+            return 0
+        out = subprocess.check_output(
+            ["su", "-", "defaultuser", "-c",
+             "PULSE_RUNTIME_PATH=/run/user/100000/pulse pactl get-sink-volume @DEFAULT_SINK@"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        m = VOL_PCT_RE.search(out)
+        if m:
+            return max(0, min(100, int(m.group(1))))
+    except Exception:
+        pass
+    return None
+
+
+def volume_sync_loop() -> None:
+    """Event-driven Sailfish PulseAudio -> Android AudioService volume sync (0% idle CPU)."""
+    last_vals: dict[int, int] = {}
+    streams = [(3, 0, 30), (2, 0, 7), (4, 1, 7)]  # (stream, min, max)
+
+    def apply_pct(pct: int) -> None:
+        for stream_id, vmin, vmax in streams:
+            val = max(vmin, min(vmax, round(pct * vmax / 100)))
+            if last_vals.get(stream_id) == val:
+                continue
+            r = subprocess.run(
+                LXC + ["/system/bin/cmd", "media_session", "volume", "--stream", str(stream_id), "--set", str(val)],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+            )
+            if r.returncode == 0:
+                last_vals[stream_id] = val
+                print(f"hybrisdroid-audio: synced volume {pct}% -> stream {stream_id}={val}/{vmax}", flush=True)
+
+    # Initial sync once container is ready
+    for _ in range(15):
+        pct = _read_sailfish_volume_pct()
+        if pct is not None:
+            apply_pct(pct)
+            if last_vals:
+                break
+        time.sleep(1.0)
+
+    while True:
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                ["su", "-", "defaultuser", "-c",
+                 "PULSE_RUNTIME_PATH=/run/user/100000/pulse pactl subscribe"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if "on sink " not in line:
+                    continue
+                pct = _read_sailfish_volume_pct()
+                if pct is not None:
+                    apply_pct(pct)
+        except Exception:
+            time.sleep(2.0)
+        finally:
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        time.sleep(1.0)
 
 
 def get_sock_path(rel: str = REL_SOCK) -> str:
@@ -75,6 +154,7 @@ def mic_server() -> None:
 
 def main() -> int:
     threading.Thread(target=mic_server, daemon=True).start()
+    threading.Thread(target=volume_sync_loop, daemon=True).start()
     sock_path = get_sock_path(REL_SOCK)
     if os.path.exists(sock_path):
         os.remove(sock_path)
