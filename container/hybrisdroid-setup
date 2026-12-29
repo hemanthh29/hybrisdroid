@@ -90,11 +90,14 @@ ln -sfn /system/bin/init "$ROOTFS/init"
 # Shared Sailfish <-> Android storage (matches Jolla AppSupport layout)
 SHARED_STORAGE="/home/defaultuser/android_storage"
 mkdir -p "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictures" "$SHARED_STORAGE/Videos" \
-         "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music"
+         "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music" \
+         "$SHARED_STORAGE/Android/data" "$SHARED_STORAGE/Android/obb" "$SHARED_STORAGE/Android/media"
 # Keep defaultuser ownership on host while allowing Android app UIDs (via group media_rw 1023) R/W access
 chown -R 100000:1023 "$SHARED_STORAGE" 2>/dev/null || chown -R 100000:100000 "$SHARED_STORAGE" 2>/dev/null || true
 chmod 2775 "$SHARED_STORAGE" "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictures" \
-           "$SHARED_STORAGE/Videos" "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music" 2>/dev/null || true
+           "$SHARED_STORAGE/Videos" "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music" \
+           "$SHARED_STORAGE/Android" "$SHARED_STORAGE/Android/data" \
+           "$SHARED_STORAGE/Android/obb" "$SHARED_STORAGE/Android/media" 2>/dev/null || true
 
 cat > "$LXC_DIR/config" <<EOF
 # HybrisDroid LXC configuration (generated from profile: $DEVICE_CODENAME)
