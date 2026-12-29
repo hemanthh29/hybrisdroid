@@ -22,6 +22,7 @@ DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
 LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
+HOME_RE = re.compile(r"HybrisDroidHome.*:\s*HOME")
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
 NO_FORCE_STOP = {"com.android.settings", "com.android.systemui"}
@@ -151,7 +152,7 @@ def main() -> int:
     threading.Thread(target=launch_server, args=(stop_event,), daemon=True).start()
 
     proc = subprocess.Popen(
-        LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I", "hybrisdroid-composer:I"],
+        LXC + ["/system/bin/logcat", "-T", "1", "-s", "ActivityTaskManager:I", "hybrisdroid-composer:I", "HybrisDroidHome:I"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -161,6 +162,12 @@ def main() -> int:
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
+            if HOME_RE.search(line):
+                print("hybrisdroid-watcher: Android HOME -> hiding active card to return to Sailfish", flush=True)
+                subprocess.run([WM_BIN, "freeze"], check=False)
+                active_app_state["pkg"] = ""
+                last_pkg = ""
+                continue
             mc = CLOSED_RE.search(line)
             if mc:
                 pkg = mc.group(1)
