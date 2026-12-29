@@ -29,6 +29,12 @@ SKIP_PACKAGES = {
     "org.codeaurora.ims",
 }
 
+# Packages hidden from the Sailfish app grid (still accessible via Sailfish Settings
+# -> System -> HybrisDroid and kept as .desktop entries for Lipstick switcher matching).
+HIDDEN_PACKAGES = {
+    "com.android.settings",
+}
+
 
 def run_icon_exporter() -> list[tuple[str, str, str]]:
     """Run HybrisDroidIcons inside the container and return (pkg, cmp, label)."""
@@ -111,9 +117,11 @@ def main() -> int:
             icon = dst_png
             icons_copied += 1
 
+        no_display = "NoDisplay=true\n" if pkg in HIDDEN_PACKAGES else ""
         content = (
             "[Desktop Entry]\n"
             "Type=Application\n"
+            f"{no_display}"
             f"Name={label} (Android)\n"
             f"Icon={icon}\n"
             f"Exec={LAUNCH_BIN} {cmp_name}\n"

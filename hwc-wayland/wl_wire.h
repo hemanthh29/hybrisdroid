@@ -109,23 +109,14 @@ class Client {
             }
         }
 
-        // Create wl_surface
-        mSurfaceId = allocIdLocked();
-        sendMsgLocked(mBoundCompositor, 0 /* create_surface */, {mSurfaceId});
-
-        // Prefer wl_shell v1 on Sailfish Lipstick (uses WindowWrapper.qml -> true 0,0 edge-to-edge
-        // without XdgWindowWrapper's topAvoidance shift; keeps Sailfish OS cutout untouched).
+        // Prefer wl_shell v1 on Sailfish Lipstick (silent headless boot: bind wl_shell now,
+        // create the first wl_surface lazily inside ensureWindow() only when an app opens).
         if (mWlShellId) {
             mBoundWlShell = bindGlobalLocked(mWlShellId, "wl_shell", 1);
-            mShellSurfaceId = allocIdLocked();
-            sendMsgLocked(mBoundWlShell, 0 /* get_shell_surface */, {mShellSurfaceId, mSurfaceId});
-            sendStringLocked(mShellSurfaceId, 8 /* set_title */, "HybrisDroid");
-            sendStringLocked(mShellSurfaceId, 9 /* set_class */, "org.hybrisdroid.runtime");
-            sendMsgLocked(mShellSurfaceId, 5 /* set_fullscreen */, {0 /* default */, 0 /* hz */, 0 /* output */});
-            mShellSurfaceIds.insert(mShellSurfaceId);
             mConfigured = true;
-            sendMsgLocked(mSurfaceId, 6 /* commit */, {});
         } else {
+            mSurfaceId = allocIdLocked();
+            sendMsgLocked(mBoundCompositor, 0 /* create_surface */, {mSurfaceId});
             mBoundXdg = bindGlobalLocked(mXdgWmBaseId, "xdg_wm_base",
                                          mXdgVer < 3 ? mXdgVer : 3);
             mXdgSurfaceId = allocIdLocked();
