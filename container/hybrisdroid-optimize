@@ -32,7 +32,6 @@ DISABLED_PACKAGES=(
     com.android.dialer
     org.lineageos.eleven
     org.lineageos.etar
-    org.lineageos.glimpse
     org.lineageos.jelly
     org.lineageos.recorder
 )
