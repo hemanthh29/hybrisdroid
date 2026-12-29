@@ -209,6 +209,10 @@ class Client {
             // wl_surface.destroy is op 0; wl_shell_surface has no destroy in v1.
             sendMsgLocked(surf, 0 /* destroy */, {});
         }
+        if (surf == mSurfaceId) {
+            mSurfaceId = 0;
+            mShellSurfaceId = 0;
+        }
         if (mActiveSurfaceId == surf) {
             if (!mWindows.empty()) {
                 mActiveAppId = mWindows.begin()->first;
