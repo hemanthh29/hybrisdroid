@@ -152,9 +152,25 @@ def mic_server() -> None:
             os.remove(sock_path)
 
 
+NATIVE_DAEMON = "/home/.hybrisdroid/bin/hybrisdroid-audio-daemon"
+
+
 def main() -> int:
-    threading.Thread(target=mic_server, daemon=True).start()
     threading.Thread(target=volume_sync_loop, daemon=True).start()
+    if os.path.isfile(NATIVE_DAEMON) and os.access(NATIVE_DAEMON, os.X_OK):
+        while True:
+            try:
+                out_sock = get_sock_path(REL_SOCK)
+                in_sock = get_sock_path(REL_IN_SOCK)
+            except Exception as exc:
+                print(f"hybrisdroid-audio: waiting for container ({exc})", flush=True)
+                time.sleep(1.0)
+                continue
+            print(f"hybrisdroid-audio: starting native libpulse daemon -> {out_sock}", flush=True)
+            rc = subprocess.call([NATIVE_DAEMON, out_sock, in_sock])
+            print(f"hybrisdroid-audio: native daemon exited rc={rc}, restarting", flush=True)
+            time.sleep(1.0)
+    threading.Thread(target=mic_server, daemon=True).start()
     sock_path = get_sock_path(REL_SOCK)
     if os.path.exists(sock_path):
         os.remove(sock_path)

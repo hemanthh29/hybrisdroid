@@ -40,6 +40,7 @@ struct hd_audio_device {
     pthread_mutex_t lock;
     int out_fd;
     bool mic_mute;
+    uint32_t measured_latency_ms;
 };
 
 struct hd_stream_in {
@@ -115,7 +116,11 @@ static int out_set_parameters(struct audio_stream* s, const char* kv) { (void)s;
 static char* out_get_parameters(const struct audio_stream* s, const char* keys) {
     (void)s; (void)keys; return strdup("");
 }
-static uint32_t out_get_latency(const struct audio_stream_out* s) { (void)s; return 40; }
+static uint32_t out_get_latency(const struct audio_stream_out* s) {
+    const struct hd_stream_out* out = (const struct hd_stream_out*)s;
+    uint32_t lat = out->dev->measured_latency_ms;
+    return (lat >= 5 && lat <= 250) ? lat : 35;
+}
 static int out_set_volume(struct audio_stream_out* s, float l, float r) { (void)s; (void)l; (void)r; return -ENOSYS; }
 static audio_devices_t out_get_device(const struct audio_stream* s) { (void)s; return AUDIO_DEVICE_OUT_SPEAKER; }
 static int out_set_device(struct audio_stream* s, audio_devices_t d) { (void)s; (void)d; return 0; }
@@ -172,6 +177,13 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
                 close(dev->out_fd);
                 dev->out_fd = -1;
                 break;
+            }
+        }
+        /* Pull any live measured latency (uint32_t ms) reported by the libpulse daemon */
+        uint32_t lat_ms = 0;
+        while (recv(fd, &lat_ms, sizeof(lat_ms), MSG_DONTWAIT) == (ssize_t)sizeof(lat_ms)) {
+            if (lat_ms >= 5 && lat_ms <= 250) {
+                dev->measured_latency_ms = lat_ms;
             }
         }
     }
@@ -443,6 +455,7 @@ static int adev_open(const hw_module_t* module, const char* name, hw_device_t** 
 
     pthread_mutex_init(&adev->lock, NULL);
     adev->out_fd = -1;
+    adev->measured_latency_ms = 35;
 
     adev->dev.common.tag = HARDWARE_DEVICE_TAG;
     adev->dev.common.version = AUDIO_DEVICE_API_VERSION_2_0;
