@@ -24,6 +24,7 @@ DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
+NO_FORCE_STOP = {"com.android.settings", "com.android.systemui"}
 
 
 def has_desktop_entry(pkg: str) -> bool:
@@ -132,13 +133,16 @@ def main() -> int:
             if mc:
                 pkg = mc.group(1)
                 if PKG_RE.match(pkg):
-                    print(f"hybrisdroid-watcher: closing background app {pkg}", flush=True)
-                    subprocess.run(
-                        LXC + ["/system/bin/am", "force-stop", pkg],
-                        check=False,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
+                    if pkg not in NO_FORCE_STOP:
+                        print(f"hybrisdroid-watcher: closing background app {pkg}", flush=True)
+                        subprocess.run(
+                            LXC + ["/system/bin/am", "force-stop", pkg],
+                            check=False,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    else:
+                        print(f"hybrisdroid-watcher: closed window {pkg} (skipping force-stop)", flush=True)
                     if active_app_state["pkg"] == pkg:
                         active_app_state["pkg"] = ""
                     if last_pkg == pkg:
@@ -148,6 +152,9 @@ def main() -> int:
             if not m:
                 continue
             pkg = m.group(1)
+            activity = m.group(2)
+            if "FallbackHome" in activity:
+                continue
             if pkg == last_pkg:
                 continue
             if not has_desktop_entry(pkg):
