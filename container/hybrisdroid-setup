@@ -27,6 +27,7 @@ mkdir -p "$OVL_DIR/init_hw" "$OVL_DIR/empty_init" "$OVL_DIR/empty_sys_init/hw" \
 # bridges/libhybrisdroid_selinux.so (restorecon + getfilecon stubs).
 : > "$OVL_DIR/coldboot_done"
 printf '<permissions/>\n' > "$OVL_DIR/empty_perms.xml"
+printf '<permissions>\n    <feature name="android.hardware.wifi" />\n</permissions>\n' > "$OVL_DIR/hybrisdroid_wifi_perm.xml"
 printf '<manifest version="1.0" type="device"/>\n' > "$OVL_DIR/empty_manifest.xml"
 cat > "$OVL_DIR/sensors_1_0_manifest.xml" <<'XMLEOF'
 <manifest version="1.0" type="device">
@@ -112,6 +113,9 @@ chmod 2775 "$SHARED_STORAGE" "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictur
            "$SHARED_STORAGE/Android" "$SHARED_STORAGE/Android/data" \
            "$SHARED_STORAGE/Android/obb" "$SHARED_STORAGE/Android/media" 2>/dev/null || true
 
+mkdir -p "$CONTAINER_ROOT/data/misc/apexdata/com.android.wifi" "$CONTAINER_ROOT/data/misc/wifi"
+chown 1000:1000 "$CONTAINER_ROOT/data/misc/apexdata/com.android.wifi" "$CONTAINER_ROOT/data/misc/wifi" 2>/dev/null || true
+chmod 770 "$CONTAINER_ROOT/data/misc/apexdata/com.android.wifi" "$CONTAINER_ROOT/data/misc/wifi" 2>/dev/null || true
 cat > "$LXC_DIR/config" <<EOF
 # HybrisDroid LXC configuration (generated from profile: $DEVICE_CODENAME)
 lxc.uts.name = hybrisdroid
@@ -154,7 +158,9 @@ lxc.mount.entry = $OVL_DIR/odm_build.prop odm/etc/build.prop none bind,ro,create
 lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.64.so vendor/lib64/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.32.so vendor/lib/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
 # Mask host-owned radio features (Wi-Fi/BT/Telephony) so SystemServer skips unneeded services
-lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.xml none bind,ro,create=file,optional 0 0
+# Declare android.hardware.wifi feature backed by isolated HybrisDroidWifi Binder service
+# (reports WIFI_STATE_DISABLED with zero host Wi-Fi access) so GMS/apps never crash on null WifiManager.
+lxc.mount.entry = $OVL_DIR/hybrisdroid_wifi_perm.xml vendor/etc/permissions/android.hardware.wifi.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.aware.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.direct.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.wifi.passpoint.xml none bind,ro,create=file,optional 0 0
