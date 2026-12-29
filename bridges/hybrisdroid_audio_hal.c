@@ -77,7 +77,17 @@ static audio_format_t out_get_format(const struct audio_stream* s) {
     return ((const struct hd_stream_out*)s)->format;
 }
 static int out_set_format(struct audio_stream* s, audio_format_t f) { (void)s; (void)f; return 0; }
-static int out_standby(struct audio_stream* s) { (void)s; return 0; }
+static int out_standby(struct audio_stream* s) {
+    struct hd_stream_out* out = (struct hd_stream_out*)s;
+    struct hd_audio_device* dev = out->dev;
+    pthread_mutex_lock(&dev->lock);
+    if (dev->out_fd >= 0) {
+        close(dev->out_fd);
+        dev->out_fd = -1;
+    }
+    pthread_mutex_unlock(&dev->lock);
+    return 0;
+}
 static int out_dump(const struct audio_stream* s, int fd) { (void)s; (void)fd; return 0; }
 static int out_set_parameters(struct audio_stream* s, const char* kv) { (void)s; (void)kv; return 0; }
 static char* out_get_parameters(const struct audio_stream* s, const char* keys) {
@@ -124,13 +134,12 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
     }
     pthread_mutex_unlock(&dev->lock);
 
-    /* Pace writes realistically (~21ms for 4096 bytes @ 48kHz stereo s16le)
-     * whether connected or not, so AudioFlinger never spins or triggers
-     * TimeCheck SIGABRT in audioserver / android.hardware.audio.service. */
+    /* Pace writes slightly under real-time (~19ms for 4096 bytes @ 48kHz stereo s16le)
+     * so AudioFlinger never spins or builds backlog inside PulseAudio. */
     uint64_t frames = bytes / 4;
     out->written_frames += frames;
     if (frames > 0 && out->sample_rate > 0) {
-        usleep((useconds_t)((frames * 1000000ULL) / out->sample_rate));
+        usleep((useconds_t)((frames * 900000ULL) / out->sample_rate));
     }
     return (ssize_t)bytes;
 }
