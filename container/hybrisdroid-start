@@ -14,6 +14,14 @@ if ! lxc-info -P "$LXC_BASE" -n hybrisdroid -s >/dev/null 2>&1; then
     "$SCRIPT_DIR/hybrisdroid-setup" "$PROFILE"
 fi
 
+# Ensure isolated binderfs nodes and bridge network exist after a full host reboot
+if [ ! -e "/dev/binderfs/${BINDER_DEV:-puddlejumper}" ] && [ -x "$SCRIPT_DIR/hybrisdroid-binders" ]; then
+    "$SCRIPT_DIR/hybrisdroid-binders"
+fi
+if [ ! -d "/sys/class/net/${BRIDGE_IF:-hybrisdroid0}" ] && [ -x "$SCRIPT_DIR/hybrisdroid-net.sh" ]; then
+    "$SCRIPT_DIR/hybrisdroid-net.sh" start
+fi
+
 # Optional container-only GApps/microG read-only /product overlay (zero host writes)
 PRODUCT_SRC="/product"
 if [ -d "$CONTAINER_ROOT/gapps/product" ]; then
