@@ -114,12 +114,19 @@ case "$CMD" in
         fi
         echo "hybrisdroid-camera: exposing V4L2 camera nodes inside container..."
         bind_camera_nodes
-        echo "hybrisdroid-camera: starting Android camera provider + cameraserver..."
+        echo "hybrisdroid-camera: starting IDisplayConfig@2.0 stub + Android camera provider + cameraserver..."
+        if ! $LXC /system/bin/pidof hybrisdroid-display-config >/dev/null 2>&1; then
+            setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -- /system/bin/env \
+                LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
+                /data/local/tmp/hybrisdroid-display-config \
+                </dev/null >/tmp/hybrisdroid-dispconfig.log 2>&1 &
+            sleep 0.3
+        fi
         setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -- /system/bin/env \
             LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
             /vendor/bin/hw/android.hardware.camera.provider@2.4-service_64 \
             </dev/null >/tmp/hybrisdroid-camprov.log 2>&1 &
-        sleep 0.5
+        sleep 1.2
         setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -u 1047 -g 1047 -- /system/bin/env \
             LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
             /system/bin/cameraserver \
