@@ -153,8 +153,9 @@ lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardwa
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.location.gps.xml none bind,ro,create=file,optional 0 0
 # Mask vendor FrameworksResCommon.apk (enables config_enableWifiDisplay=true without wifi.direct)
 lxc.mount.entry = $OVL_DIR/coldboot_done vendor/overlay/FrameworksResCommon.apk none bind,ro,create=file,optional 0 0
-# Mask odm OPlusFrameworksResTarget.apk (removes bare-metal DisplayCutout inset for Android only)
-lxc.mount.entry = $OVL_DIR/coldboot_done odm/overlay/OPlusFrameworksResTarget.apk none bind,ro,create=file,optional 0 0
+# Note: odm/overlay/OPlusFrameworksResTarget.apk is intentionally kept unmasked so
+# Android applies its native LineageOS 21 DisplayCutout + top status bar inset
+# while Sailfish OS's own cutout config remains untouched.
 # Mask bare-metal PERSISTENT bloat APKs (pm disable-user does not stop startPersistentApps)
 lxc.mount.entry = $OVL_DIR/coldboot_done system/priv-app/NfcNci/NfcNci.apk none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/coldboot_done system/app/SecureElement/SecureElement.apk none bind,ro,create=file,optional 0 0
