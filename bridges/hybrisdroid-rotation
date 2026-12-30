@@ -48,20 +48,18 @@ def read_sailfish_orientation_lock() -> str:
         return "dynamic"
 
 
-def set_android_rotation(rot: int) -> None:
+def set_android_setting(key: str, val: str) -> None:
     subprocess.run(
-        LXC + ["/system/bin/settings", "put", "system", "user_rotation", str(rot)],
+        LXC + ["/system/bin/settings", "put", "system", key, val],
         check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+
+
+def set_android_rotation(rot: int) -> None:
+    set_android_setting("user_rotation", str(rot))
 
 
 def main() -> int:
-    # Disable Android's own accelerometer loop once at startup so it never fights us.
-    subprocess.run(
-        LXC + ["/system/bin/settings", "put", "system", "accelerometer_rotation", "0"],
-        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-
     bus = dbus.SystemBus()
     sm = dbus.Interface(
         bus.get_object("com.nokia.SensorService", "/SensorManager"),
@@ -83,9 +81,10 @@ def main() -> int:
     except Exception:
         pass
     osens.start(dbus.Int32(sid))
-    print(f"hybrisdroid-rotation: listening on sensorfw session={sid} (100ms, respects /lipstick/orientationLock)", flush=True)
+    print(f"hybrisdroid-rotation: listening on sensorfw session={sid} (100ms, mirrors /lipstick/orientationLock + accelerometer_rotation)", flush=True)
 
     last_rot = None
+    last_accel_rot = None
     last_lock = ""
     last_lock_check = 0.0
     try:
@@ -96,6 +95,11 @@ def main() -> int:
                     last_lock = read_sailfish_orientation_lock()
                     last_lock_check = now
                 locked_rot = LOCK_TO_ANDROID.get(last_lock)
+                want_accel_rot = 0 if locked_rot is not None else 1
+                if want_accel_rot != last_accel_rot:
+                    set_android_setting("accelerometer_rotation", str(want_accel_rot))
+                    last_accel_rot = want_accel_rot
+                    print(f"hybrisdroid-rotation: lock={last_lock or 'dynamic'} -> accelerometer_rotation={want_accel_rot}", flush=True)
                 if locked_rot is not None:
                     rot = locked_rot
                 else:
@@ -105,7 +109,7 @@ def main() -> int:
                 if rot is not None and rot != last_rot:
                     set_android_rotation(rot)
                     last_rot = rot
-                    src = f"lock={last_lock}" if locked_rot is not None else f"dynamic"
+                    src = f"lock={last_lock}" if locked_rot is not None else "dynamic"
                     print(f"hybrisdroid-rotation: {src} -> user_rotation={rot}", flush=True)
             except Exception as exc:
                 print(f"hybrisdroid-rotation: read error: {exc}", flush=True)
