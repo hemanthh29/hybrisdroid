@@ -165,6 +165,16 @@ fi
 
 # Start minimal Android 14 runtime helpers needed by system_server
 for svc in apexd memtrack installd suspend power hybrisdroid_health hybrisdroid_lineage_health hybrisdroid_lineage_touch hybrisdroid_vibrator hybrisdroid_sensors hybrisdroid_gnss hybrisdroid_thermal hybrisdroid_gatekeeper hybrisdroid_keymaster hybrisdroid_keystore2 hybrisdroid_vold netd hybrisdroid_dnsresolver hybrisdroid_supplicant hybrisdroid_wifi_hal hybrisdroid_wifinl80211 hybrisdroid_c2 hybrisdroid_omx hybrisdroid_swcodec hybrisdroid_hidl_memory hybrisdroid_mediametrics hybrisdroid_mediaextractor hybrisdroid_media hybrisdroid_cameraserver hybrisdroid_audio audioserver lmkd hybrisdroid_allocator hybrisdroid_composer hybrisdroid_input surfaceflinger; do
+    # apexd mounts /apex/com.android.media.swcodec after LXC's early bind-mounts,
+    # so re-apply the container-only swcodec_media_codecs.xml override right
+    # before starting hybrisdroid_swcodec.
+    if [ "$svc" = "hybrisdroid_swcodec" ] && [ -f "$CONTAINER_ROOT/overlay/media_codecs/swcodec_media_codecs.xml" ]; then
+        CPID="$(lxc-info -P "$LXC_BASE" -n hybrisdroid -p -H 2>/dev/null || true)"
+        if [ -n "$CPID" ] && [ -f "/proc/$CPID/root/apex/com.android.media.swcodec/etc/media_codecs.xml" ]; then
+            mount --bind -o ro "$CONTAINER_ROOT/overlay/media_codecs/swcodec_media_codecs.xml" \
+                "/proc/$CPID/root/apex/com.android.media.swcodec/etc/media_codecs.xml" 2>/dev/null || true
+        fi
+    fi
     if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop "init.svc.$svc" 2>/dev/null || true)" != "running" ]; then
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop ctl.start "$svc"
     fi
