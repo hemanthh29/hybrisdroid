@@ -78,10 +78,53 @@ def read_scan_results() -> list[dict]:
     return results
 
 
+def read_active_transport() -> dict:
+    """Detect Sailfish's active default-route transport: wifi, cellular, or ethernet."""
+    transport = "ethernet"
+    dev = ""
+    carrier = ""
+    try:
+        route = subprocess.check_output(
+            ["ip", "route", "show", "default"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        for line in route.splitlines():
+            parts = line.split()
+            if "dev" in parts:
+                idx = parts.index("dev")
+                if idx + 1 < len(parts):
+                    dev = parts[idx + 1]
+                    break
+    except Exception:
+        pass
+    if dev.startswith("wlan") or dev.startswith("wl"):
+        transport = "wifi"
+    elif dev.startswith(("rmnet", "ccmni", "wwan", "pdp", "rmnet_data")):
+        transport = "cellular"
+    try:
+        svcs = subprocess.check_output(
+            ["connmanctl", "services"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        for line in svcs.splitlines():
+            if "cellular_" in line and (line.startswith("*AO") or line.startswith("*O") or line.startswith("*A")):
+                carrier = line[4:].split("cellular_")[0].strip()
+                if not dev:
+                    transport = "cellular"
+                break
+    except Exception:
+        pass
+    return {"transport": transport, "dev": dev, "carrier": carrier}
+
+
 def build_snapshot() -> dict:
+    active = read_active_transport()
     return {
         "timestamp": int(time.time()),
         "iface": IFACE,
+        "transport": active["transport"],
+        "dev": active["dev"],
+        "carrier": active["carrier"],
         "connected": read_status(),
         "networks": read_scan_results(),
     }
@@ -102,6 +145,8 @@ def main() -> int:
         snap = build_snapshot()
         c = snap["connected"]
         print(
+            f"transport={snap['transport']} (dev={snap['dev'] or '—'}) "
+            f"carrier={snap['carrier'] or '—'} "
             f"connected={c.get('ssid', '—')} ({c.get('bssid', '—')}, "
             f"{c.get('freq', 0)} MHz, {c.get('wpa_state', 'DISCONNECTED')}) "
             f"nearby={len(snap['networks'])}"
@@ -118,7 +163,7 @@ def main() -> int:
         while True:
             snap = build_snapshot()
             key = json.dumps(
-                (snap["connected"], [(n["bssid"], n["rssi"]) for n in snap["networks"]]),
+                (snap["transport"], snap["carrier"], snap["connected"], [(n["bssid"], n["rssi"]) for n in snap["networks"]]),
                 separators=(",", ":"),
             )
             if key != last_key:
