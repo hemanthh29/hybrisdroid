@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Live Sailfish OS transport -> Android NetworkAgent mirror daemon (HybrisDroid).
+
+Runs ONE persistent `HybrisDroidNet` process as uid=1000 inside the container
+so Android reports TRANSPORT_WIFI when Sailfish is on Wi-Fi and
+TRANSPORT_CELLULAR when Sailfish is on mobile data, layered over eth0.
+"""
+import subprocess
+import sys
+import time
+
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+LXC_UID1000 = [
+    "lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid",
+    "-u", "1000", "-g", "1000", "--",
+]
+
+
+def is_ready() -> bool:
+    boot = subprocess.run(
+        LXC + ["/system/bin/getprop", "sys.boot_completed"],
+        capture_output=True, text=True, timeout=3,
+    )
+    if boot.returncode != 0 or boot.stdout.strip() != "1":
+        return False
+    svc = subprocess.run(
+        LXC + ["/system/bin/service", "check", "connectivity"],
+        capture_output=True, text=True, timeout=3,
+    )
+    return svc.returncode == 0 and "not found" not in svc.stdout and "found" in svc.stdout
+
+
+def get_art_env() -> list[str]:
+    pids = subprocess.check_output(
+        LXC + ["/system/bin/pidof", "app_process64"],
+        text=True, stderr=subprocess.DEVNULL,
+    ).split()
+    if not pids:
+        return []
+    raw = subprocess.check_output(
+        LXC + ["/system/bin/cat", f"/proc/{pids[0]}/environ"],
+        text=True, errors="replace", stderr=subprocess.DEVNULL,
+    )
+    env_args = []
+    for item in raw.split("\0"):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            if k.startswith(("BOOTCLASSPATH", "DEX2OATBOOTCLASSPATH", "ANDROID_", "LD_PRELOAD")):
+                env_args.append(f"{k}={v}")
+    env_args.append("CLASSPATH=/data/local/tmp/hybrisdroid-net.jar")
+    return env_args
+
+
+def main() -> int:
+    print("hybrisdroid-net: started", flush=True)
+    try:
+        while True:
+            proc: subprocess.Popen | None = None
+            try:
+                if not is_ready():
+                    time.sleep(2.0)
+                    continue
+                env_args = get_art_env()
+                if not env_args:
+                    time.sleep(2.0)
+                    continue
+                proc = subprocess.Popen(
+                    LXC_UID1000 + ["/system/bin/env"] + env_args + [
+                        "/system/bin/app_process64", "/system/bin", "HybrisDroidNet",
+                    ],
+                    stdout=sys.stdout,
+                    stderr=sys.stderr,
+                )
+                rc = proc.wait()
+                print(f"hybrisdroid-net: child exited rc={rc}, restarting...", flush=True)
+            except Exception as e:
+                print(f"hybrisdroid-net: error: {e}", flush=True)
+            finally:
+                if proc and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        proc.kill()
+            time.sleep(2.0)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

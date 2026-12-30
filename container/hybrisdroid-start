@@ -186,7 +186,7 @@ for adpid in $(pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-audio-daemon" 2>/dev
 done
 
 # Start lightweight host bridges cleanly (idempotent)
-for daemon in hybrisdroid-audio hybrisdroid-haptics hybrisdroid-notif hybrisdroid-rotation hybrisdroid-sensors-feed hybrisdroid-clipboard-sync hybrisdroid-watcher; do
+for daemon in hybrisdroid-audio hybrisdroid-haptics hybrisdroid-notif hybrisdroid-rotation hybrisdroid-sensors-feed hybrisdroid-clipboard-sync hybrisdroid-net hybrisdroid-watcher; do
     if [ -x "/home/.hybrisdroid/bin/$daemon" ] && ! pgrep -f "/home/.hybrisdroid/bin/$daemon(\$| )" >/dev/null 2>&1; then
         nohup "/home/.hybrisdroid/bin/$daemon" >"/tmp/${daemon}.log" 2>&1 </dev/null &
     fi
