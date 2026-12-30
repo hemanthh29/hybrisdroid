@@ -192,10 +192,23 @@ def main() -> int:
     if mode == "daemon":
         last_key = ""
         last_write = 0.0
+        last_networks: list[dict] = []
+        last_networks_mono = 0.0
         print(f"hybrisdroid-wifi-scan: daemon started -> {OUT_PATH}", flush=True)
         while True:
             snap = build_snapshot()
             now = time.monotonic()
+            if snap["networks"]:
+                last_networks = snap["networks"]
+                last_networks_mono = now
+            elif (
+                snap["transport"] == "wifi"
+                and snap["connected"].get("wpa_state") == "COMPLETED"
+                and last_networks
+                and (now - last_networks_mono) < 60.0
+            ):
+                # Keep last good scan list across transient wpa_cli busy/timeout windows
+                snap["networks"] = last_networks
             key = json.dumps(
                 (snap["transport"], snap["dev"], snap["carrier"], snap["connected"], [(n["bssid"], n["rssi"]) for n in snap["networks"]]),
                 separators=(",", ":"),
