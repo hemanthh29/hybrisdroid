@@ -48,6 +48,27 @@ def read_sailfish_orientation_lock() -> str:
         return "dynamic"
 
 
+def write_sailfish_orientation_lock(lock: str) -> None:
+    subprocess.run(
+        ["su", "-", "defaultuser", "-c", f"dconf write /lipstick/orientationLock \"'{lock}'\""],
+        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+    )
+
+
+def read_android_setting(key: str) -> str | None:
+    try:
+        r = subprocess.run(
+            LXC + ["/system/bin/settings", "get", "system", key],
+            capture_output=True, text=True, timeout=2,
+        )
+        if r.returncode != 0:
+            return None
+        val = r.stdout.strip()
+        return None if val in ("", "null") else val
+    except Exception:
+        return None
+
+
 def set_android_setting(key: str, val: str) -> None:
     subprocess.run(
         LXC + ["/system/bin/settings", "put", "system", key, val],
@@ -83,34 +104,61 @@ def main() -> int:
     osens.start(dbus.Int32(sid))
     print(f"hybrisdroid-rotation: listening on sensorfw session={sid} (100ms, mirrors /lipstick/orientationLock + accelerometer_rotation)", flush=True)
 
+    ANDROID_TO_LOCK = {
+        "0": "portrait",
+        "1": "landscape",
+        "2": "portrait-inverted",
+        "3": "landscape-inverted",
+    }
+
     last_rot = None
     last_accel_rot = None
     last_lock = ""
-    last_lock_check = 0.0
+    last_sync_check = 0.0
     try:
         while True:
             try:
                 now = time.monotonic()
-                if now - last_lock_check >= 1.0:
-                    last_lock = read_sailfish_orientation_lock()
-                    last_lock_check = now
+                if now - last_sync_check >= 1.0:
+                    last_sync_check = now
+                    sf_lock = read_sailfish_orientation_lock()
+                    android_accel = read_android_setting("accelerometer_rotation")
+
+                    if sf_lock != last_lock:
+                        # Sailfish changed -> push to Android
+                        last_lock = sf_lock
+                        locked_rot = LOCK_TO_ANDROID.get(sf_lock)
+                        want_accel = 0 if locked_rot is not None else 1
+                        if str(want_accel) != android_accel:
+                            set_android_setting("accelerometer_rotation", str(want_accel))
+                            print(f"hybrisdroid-rotation: Sailfish lock={sf_lock or 'dynamic'} -> Android accelerometer_rotation={want_accel}", flush=True)
+                        last_accel_rot = want_accel
+                        if locked_rot is not None:
+                            set_android_rotation(locked_rot)
+                            last_rot = locked_rot
+                            print(f"hybrisdroid-rotation: Sailfish lock={sf_lock} -> Android user_rotation={locked_rot}", flush=True)
+                    elif android_accel in ("0", "1") and int(android_accel) != last_accel_rot:
+                        # Android toggle changed -> push back to Sailfish
+                        new_accel = int(android_accel)
+                        last_accel_rot = new_accel
+                        if new_accel == 1:
+                            new_lock = "dynamic"
+                        else:
+                            cur_urot = read_android_setting("user_rotation") or "0"
+                            new_lock = ANDROID_TO_LOCK.get(cur_urot, "portrait")
+                        write_sailfish_orientation_lock(new_lock)
+                        last_lock = new_lock
+                        print(f"hybrisdroid-rotation: Android accelerometer_rotation={new_accel} -> Sailfish lock={new_lock}", flush=True)
+
                 locked_rot = LOCK_TO_ANDROID.get(last_lock)
-                want_accel_rot = 0 if locked_rot is not None else 1
-                if want_accel_rot != last_accel_rot:
-                    set_android_setting("accelerometer_rotation", str(want_accel_rot))
-                    last_accel_rot = want_accel_rot
-                    print(f"hybrisdroid-rotation: lock={last_lock or 'dynamic'} -> accelerometer_rotation={want_accel_rot}", flush=True)
-                if locked_rot is not None:
-                    rot = locked_rot
-                else:
+                if locked_rot is None:
                     val = osens.orientation()
                     orient = int(val[1]) if len(val) >= 2 else 0
                     rot = ORIENT_TO_ANDROID.get(orient)
-                if rot is not None and rot != last_rot:
-                    set_android_rotation(rot)
-                    last_rot = rot
-                    src = f"lock={last_lock}" if locked_rot is not None else "dynamic"
-                    print(f"hybrisdroid-rotation: {src} -> user_rotation={rot}", flush=True)
+                    if rot is not None and rot != last_rot:
+                        set_android_rotation(rot)
+                        last_rot = rot
+                        print(f"hybrisdroid-rotation: dynamic -> user_rotation={rot}", flush=True)
             except Exception as exc:
                 print(f"hybrisdroid-rotation: read error: {exc}", flush=True)
                 time.sleep(2.0)
