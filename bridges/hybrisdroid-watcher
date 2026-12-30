@@ -22,6 +22,7 @@ DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
 LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
+FOCUS_RE = re.compile(r"HybrisDroidFocus:\s*([a-zA-Z0-9._-]+)")
 HOME_RE = re.compile(r"HybrisDroidHome.*:\s*HOME")
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
@@ -378,6 +379,27 @@ def main() -> int:
                     subprocess.run([WM_BIN, "close", pkg_to_close], check=False)
                 active_app_state["pkg"] = ""
                 last_pkg = ""
+                continue
+            mf = FOCUS_RE.search(line)
+            if mf:
+                pkg = mf.group(1)
+                if PKG_RE.match(pkg) and pkg != active_app_state.get("pkg", ""):
+                    active_app_state["pkg"] = pkg
+                    last_pkg = pkg
+                    try:
+                        cmp_out = subprocess.check_output(
+                            LXC + ["/system/bin/cmd", "package", "resolve-activity", "--brief", pkg],
+                            text=True, stderr=subprocess.DEVNULL, timeout=3,
+                        )
+                        cmp_lines = [ln.strip() for ln in cmp_out.splitlines() if "/" in ln]
+                        if cmp_lines:
+                            subprocess.run(
+                                LXC + ["/system/bin/am", "start", "-f", "0x00020000", "-n", cmp_lines[-1]],
+                                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            )
+                            print(f"hybrisdroid-watcher: Recents focus -> brought {pkg} to front", flush=True)
+                    except Exception:
+                        pass
                 continue
             mc = CLOSED_RE.search(line)
             if mc:

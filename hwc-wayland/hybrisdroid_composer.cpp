@@ -489,6 +489,13 @@ class HybrisDroidComposerHal final : public ComposerHal {
             ALOGI("HybrisDroidClose: %s", app_id.c_str());
             mWl.forgetWindow(app_id);
         });
+        mWl.setWindowFocusCallback([this](const std::string& app_id) {
+            ALOGI("HybrisDroidFocus: %s", app_id.c_str());
+            std::lock_guard<std::mutex> lock(mCallbackMutex);
+            if (mCallback) {
+                mCallback->onRefresh(kPrimaryDisplay);
+            }
+        });
         if (!mWl.connect(kWaylandSocket)) {
             ALOGW("Lipstick socket %s unavailable; staying headless for now", kWaylandSocket);
             return false;

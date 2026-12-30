@@ -168,6 +168,7 @@ class Client {
             sendStringLocked(mShellSurfaceId, 9 /* set_class */, app_id.c_str());
             uint32_t ext_surf = attachExtendedSurfaceLocked(mSurfaceId, app_id);
             mWindows[app_id] = Window{mSurfaceId, mShellSurfaceId, ext_surf};
+            mSurfToApp[mSurfaceId] = app_id;
             mActiveSurfaceId = mSurfaceId;
             mActiveAppId = app_id;
             ALOGI("wl_wire: claimed initial window app=%s surface=%u ext=%u title=%s",
@@ -185,6 +186,7 @@ class Client {
         sendMsgLocked(surf, 6 /* commit */, {});
         mShellSurfaceIds.insert(shell_surf);
         mWindows[app_id] = Window{surf, shell_surf, ext_surf};
+        mSurfToApp[surf] = app_id;
         mActiveSurfaceId = surf;
         mActiveAppId = app_id;
         ALOGI("wl_wire: created per-app window app=%s surface=%u shell=%u ext=%u title=%s (total=%zu)",
@@ -233,6 +235,7 @@ class Client {
             mExtSurfToApp.erase(ext_surf);
         }
         mWindows.erase(it);
+        mSurfToApp.erase(surf);
         if (surf == mSurfaceId) {
             mSurfaceId = 0;
             mShellSurfaceId = 0;
@@ -481,6 +484,7 @@ class Client {
     void setBufferReleaseCallback(std::function<void(uint32_t)> cb) { mOnBufferRelease = std::move(cb); }
     void setTouchCallback(std::function<void(const TouchEvent&)> cb) { mOnTouch = std::move(cb); }
     void setWindowCloseCallback(std::function<void(const std::string&)> cb) { mOnWindowClose = std::move(cb); }
+    void setWindowFocusCallback(std::function<void(const std::string&)> cb) { mOnWindowFocus = std::move(cb); }
 
    private:
     uint32_t attachExtendedSurfaceLocked(uint32_t surf_id, const std::string& app_id) {
@@ -665,14 +669,34 @@ class Client {
         } else if (oid == mTouchId && mOnTouch) {
             TouchEvent ev{};
             if (op == 0 /* down */ && plen >= 24) {
+                uint32_t touch_surf = 0;
                 int32_t fx = 0, fy = 0;
                 ev.type = TouchEvent::DOWN;
                 memcpy(&ev.time_ms, p + 4, 4);
+                memcpy(&touch_surf, p + 8, 4);
                 memcpy(&ev.id, p + 12, 4);
                 memcpy(&fx, p + 16, 4);
                 memcpy(&fy, p + 20, 4);
                 ev.x = fx / 256.0f;
                 ev.y = fy / 256.0f;
+                std::string focused_app;
+                {
+                    std::lock_guard<std::mutex> lock(mSendMu);
+                    if (touch_surf && touch_surf != mActiveSurfaceId) {
+                        auto it = mSurfToApp.find(touch_surf);
+                        if (it != mSurfToApp.end()) {
+                            mActiveSurfaceId = touch_surf;
+                            mActiveAppId = it->second;
+                            mFrozen = false;
+                            focused_app = it->second;
+                        }
+                    }
+                }
+                if (!focused_app.empty()) {
+                    ALOGI("wl_wire: wl_touch.down switched active window -> app=%s surf=%u",
+                          focused_app.c_str(), touch_surf);
+                    if (mOnWindowFocus) mOnWindowFocus(focused_app);
+                }
                 mOnTouch(ev);
             } else if (op == 1 /* up */ && plen >= 12) {
                 ev.type = TouchEvent::UP;
@@ -750,6 +774,7 @@ class Client {
     std::set<uint32_t> mShellSurfaceIds;
     std::set<uint32_t> mExtSurfaceIds;
     std::map<uint32_t, std::string> mExtSurfToApp;
+    std::map<uint32_t, std::string> mSurfToApp;
 
     bool mSyncDone = false;
     bool mConfigured = false;
@@ -760,6 +785,7 @@ class Client {
     std::function<void(uint32_t)> mOnBufferRelease;
     std::function<void(const TouchEvent&)> mOnTouch;
     std::function<void(const std::string&)> mOnWindowClose;
+    std::function<void(const std::string&)> mOnWindowFocus;
 
    public:
     void trackBuffer(uint32_t buf_id) {
