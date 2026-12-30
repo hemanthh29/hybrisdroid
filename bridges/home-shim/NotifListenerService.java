@@ -39,6 +39,10 @@ public class NotifListenerService extends NotificationListenerService {
     private static final String ACTION_OPEN = "org.hybrisdroid.home.OPEN_NOTIF";
 
     private ContentObserver accelRotObserver;
+    private ContentObserver brightnessObserver;
+    private ContentObserver brightnessModeObserver;
+    private ContentObserver nightModeObserver;
+    private ContentObserver timeFormatObserver;
 
     private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
     private static final Map<String, PendingIntent> ID_TO_INTENT = new ConcurrentHashMap<>();
@@ -89,7 +93,8 @@ public class NotifListenerService extends NotificationListenerService {
         }
         try {
             final ContentResolver cr = getContentResolver();
-            accelRotObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            final Handler mainHandler = new Handler(Looper.getMainLooper());
+            accelRotObserver = new ContentObserver(mainHandler) {
                 @Override
                 public void onChange(boolean selfChange) {
                     emitRotationSetting(cr);
@@ -99,8 +104,48 @@ public class NotifListenerService extends NotificationListenerService {
                     Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION),
                     false, accelRotObserver);
             emitRotationSetting(cr);
+
+            brightnessObserver = new ContentObserver(mainHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    emitBrightness(cr);
+                }
+            };
+            cr.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
+                    false, brightnessObserver);
+
+            brightnessModeObserver = new ContentObserver(mainHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    emitBrightnessMode(cr);
+                }
+            };
+            cr.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE),
+                    false, brightnessModeObserver);
+
+            nightModeObserver = new ContentObserver(mainHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    emitNightMode(cr);
+                }
+            };
+            cr.registerContentObserver(
+                    Settings.Secure.getUriFor("ui_night_mode"),
+                    false, nightModeObserver);
+
+            timeFormatObserver = new ContentObserver(mainHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    emitTimeFormat(cr);
+                }
+            };
+            cr.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.TIME_12_24),
+                    false, timeFormatObserver);
         } catch (Throwable t) {
-            Log.w(SETTINGS_TAG, "failed to register rotation observer: " + t);
+            Log.w(SETTINGS_TAG, "failed to register settings observers: " + t);
         }
         Log.i(TAG, "READY");
     }
@@ -113,13 +158,48 @@ public class NotifListenerService extends NotificationListenerService {
         } catch (Throwable ignored) {}
     }
 
+    private static void emitBrightness(ContentResolver cr) {
+        try {
+            int b = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, -1);
+            if (b >= 0) Log.i(SETTINGS_TAG, "BRIGHT:" + b);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void emitBrightnessMode(ContentResolver cr) {
+        try {
+            int m = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, -1);
+            if (m >= 0) Log.i(SETTINGS_TAG, "BMODE:" + m);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void emitNightMode(ContentResolver cr) {
+        try {
+            int n = Settings.Secure.getInt(cr, "ui_night_mode", -1);
+            if (n == 1 || n == 2) Log.i(SETTINGS_TAG, "NIGHT:" + n);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void emitTimeFormat(ContentResolver cr) {
+        try {
+            String t = Settings.System.getString(cr, Settings.System.TIME_12_24);
+            if ("12".equals(t) || "24".equals(t)) Log.i(SETTINGS_TAG, "TIME:" + t);
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onDestroy() {
         try {
-            if (accelRotObserver != null) {
-                getContentResolver().unregisterContentObserver(accelRotObserver);
-                accelRotObserver = null;
-            }
+            ContentResolver cr = getContentResolver();
+            if (accelRotObserver != null) cr.unregisterContentObserver(accelRotObserver);
+            if (brightnessObserver != null) cr.unregisterContentObserver(brightnessObserver);
+            if (brightnessModeObserver != null) cr.unregisterContentObserver(brightnessModeObserver);
+            if (nightModeObserver != null) cr.unregisterContentObserver(nightModeObserver);
+            if (timeFormatObserver != null) cr.unregisterContentObserver(timeFormatObserver);
+            accelRotObserver = null;
+            brightnessObserver = null;
+            brightnessModeObserver = null;
+            nightModeObserver = null;
+            timeFormatObserver = null;
         } catch (Throwable ignored) {}
         try {
             unregisterReceiver(openReceiver);

@@ -5,7 +5,14 @@
 set -euo pipefail
 
 LXC="lxc-attach -P /home/.hybrisdroid/lxc -n hybrisdroid --"
-DENSITY="${1:-391}"
+# Auto-detect exact physical DPI from Sailfish Lipstick dconf (multi-device portable)
+if [ -n "${1:-}" ]; then
+    DENSITY="$1"
+else
+    DENSITY="$(su - defaultuser -c "dconf read /lipstick/screen/primary/physicalDotsPerInch" 2>/dev/null \
+        | python3 -c "import sys; s=sys.stdin.read().strip(); print(round(float(s)) if s else '')" 2>/dev/null || true)"
+    [ -n "$DENSITY" ] && [ "$DENSITY" -ge 120 ] && [ "$DENSITY" -le 720 ] 2>/dev/null || DENSITY="391"
+fi
 
 DISABLED_PACKAGES=(
     org.lineageos.setupwizard

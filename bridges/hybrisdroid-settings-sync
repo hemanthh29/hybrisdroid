@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Zero-polling two-way Sailfish OS <-> HybrisDroid settings sync daemon.
+
+Synchronizes seamlessly on every Sailfish OS device (no device hardcodes,
+no polling loops, zero extra JVM):
+  - Display brightness: MCE /system/osso/dsm/display/display_brightness (0-100)
+                        <-> Android Settings.System.screen_brightness (0-255)
+  - Auto-brightness:    MCE /system/osso/dsm/display/als_enabled (bool)
+                        <-> Android Settings.System.screen_brightness_mode (0|1)
+  - Dark / Light theme: dconf /desktop/jolla/theme/color_scheme (0=dark, 1=light)
+                        <-> Android `cmd uimode night yes|no`
+  - 12 / 24h format:    dconf /sailfish/i18n/lc_timeformat24h ('12'|'24')
+                        <-> Android Settings.System.time_12_24
+
+Event sources:
+  - Sailfish -> Android: D-Bus signal com.nokia.mce.signal.config_change_ind
+                         + persistent `dconf watch` subprocesses
+  - Android -> Sailfish: persistent `logcat -T 1 -s HybrisDroidSettings:I`
+                         emitted by org.hybrisdroid.home.NotifListenerService
+"""
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+try:
+    import dbus
+    import dbus.mainloop.glib
+    from gi.repository import GLib
+except ImportError:
+    sys.stderr.write("hybrisdroid-settings-sync: python3-dbus/gi not installed\n")
+    raise SystemExit(1)
+
+LXC_BASE = "/home/.hybrisdroid/lxc"
+LXC_NAME = "hybrisdroid"
+HOST_USER = os.environ.get("HYBRISDROID_HOST_USER", "defaultuser")
+
+MCE_BRIGHT_KEY = "/system/osso/dsm/display/display_brightness"
+MCE_ALS_KEY = "/system/osso/dsm/display/als_enabled"
+DCONF_THEME_KEY = "/desktop/jolla/theme/color_scheme"
+DCONF_TIME_KEY = "/sailfish/i18n/lc_timeformat24h"
+
+ECHO_GUARD_SEC = 1.5
+
+
+def _lxc(*args: str) -> str:
+    try:
+        return subprocess.check_output(
+            ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--", *args],
+            text=True, stderr=subprocess.DEVNULL, timeout=4,
+        ).strip()
+    except Exception:
+        return ""
+
+
+def _dconf_read(key: str) -> str:
+    try:
+        return subprocess.check_output(
+            ["su", "-", HOST_USER, "-c", f"dconf read {key}"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        ).strip().strip("'\"")
+    except Exception:
+        return ""
+
+
+def _dconf_write(key: str, raw_value: str) -> None:
+    try:
+        subprocess.run(
+            ["su", "-", HOST_USER, "-c", f"dconf write {key} {raw_value}"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    except Exception:
+        pass
+
+
+def main() -> int:
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    mce = dbus.Interface(
+        bus.get_object("com.nokia.mce", "/com/nokia/mce/request"),
+        "com.nokia.mce.request",
+    )
+
+    last_from_host: dict[str, float] = {}
+    last_from_android: dict[str, float] = {}
+    stop_event = threading.Event()
+    procs: list[subprocess.Popen] = []
+
+    def mark(d: dict[str, float], k: str) -> None:
+        d[k] = time.monotonic()
+
+    def guarded(d: dict[str, float], k: str) -> bool:
+        return (time.monotonic() - d.get(k, 0.0)) < ECHO_GUARD_SEC
+
+    # ---- Sailfish -> Android appliers ----
+    def apply_brightness_to_android(pct: int) -> None:
+        if guarded(last_from_android, "bright"):
+            return
+        pct = max(1, min(100, int(pct)))
+        val = max(1, min(255, round(pct * 255 / 100)))
+        mark(last_from_host, "bright")
+        _lxc("/system/bin/settings", "put", "system", "screen_brightness", str(val))
+
+    def apply_als_to_android(enabled: bool) -> None:
+        if guarded(last_from_android, "bmode"):
+            return
+        mode = "1" if enabled else "0"
+        mark(last_from_host, "bmode")
+        _lxc("/system/bin/settings", "put", "system", "screen_brightness_mode", mode)
+
+    def apply_theme_to_android(scheme: str) -> None:
+        if guarded(last_from_android, "night"):
+            return
+        if scheme == "0":
+            night = "yes"
+        elif scheme == "1":
+            night = "no"
+        else:
+            return
+        mark(last_from_host, "night")
+        _lxc("/system/bin/cmd", "uimode", "night", night)
+
+    def apply_time_to_android(fmt: str) -> None:
+        if guarded(last_from_android, "time"):
+            return
+        if fmt not in ("12", "24"):
+            return
+        mark(last_from_host, "time")
+        _lxc("/system/bin/settings", "put", "system", "time_12_24", fmt)
+
+    # ---- Android -> Sailfish appliers ----
+    def apply_brightness_to_host(val_255: int) -> None:
+        if guarded(last_from_host, "bright"):
+            return
+        pct = max(1, min(100, round(val_255 * 100 / 255)))
+        mark(last_from_android, "bright")
+        try:
+            mce.set_config(dbus.String(MCE_BRIGHT_KEY), dbus.Int32(pct))
+        except Exception:
+            pass
+
+    def apply_bmode_to_host(mode: int) -> None:
+        if guarded(last_from_host, "bmode"):
+            return
+        mark(last_from_android, "bmode")
+        try:
+            mce.set_config(dbus.String(MCE_ALS_KEY), dbus.Boolean(mode == 1))
+        except Exception:
+            pass
+
+    def apply_night_to_host(night: int) -> None:
+        if guarded(last_from_host, "night"):
+            return
+        # Android: 2=night(dark), 1=day(light); Sailfish color_scheme: 0=dark, 1=light
+        scheme = "0" if night == 2 else ("1" if night == 1 else "")
+        if not scheme:
+            return
+        mark(last_from_android, "night")
+        _dconf_write(DCONF_THEME_KEY, scheme)
+
+    def apply_time_to_host(fmt: str) -> None:
+        if guarded(last_from_host, "time"):
+            return
+        if fmt not in ("12", "24"):
+            return
+        mark(last_from_android, "time")
+        _dconf_write(DCONF_TIME_KEY, f"'{fmt}'")
+
+    # ---- Initial one-shot Sailfish -> Android sync ----
+    try:
+        b = int(mce.get_config(dbus.String(MCE_BRIGHT_KEY)))
+        apply_brightness_to_android(b)
+    except Exception:
+        pass
+    try:
+        als = bool(mce.get_config(dbus.String(MCE_ALS_KEY)))
+        apply_als_to_android(als)
+    except Exception:
+        pass
+    apply_theme_to_android(_dconf_read(DCONF_THEME_KEY))
+    apply_time_to_android(_dconf_read(DCONF_TIME_KEY))
+
+    # ---- MCE signal handler (zero polling) ----
+    def on_mce_config_change(key, value):
+        k = str(key)
+        if k == MCE_BRIGHT_KEY:
+            try:
+                apply_brightness_to_android(int(value))
+            except Exception:
+                pass
+        elif k == MCE_ALS_KEY:
+            try:
+                apply_als_to_android(bool(value))
+            except Exception:
+                pass
+
+    bus.add_signal_receiver(
+        on_mce_config_change,
+        signal_name="config_change_ind",
+        dbus_interface="com.nokia.mce.signal",
+        bus_name="com.nokia.mce",
+    )
+
+    # ---- Persistent dconf watchers (zero polling) ----
+    def watch_dconf(key: str, cb) -> None:
+        while not stop_event.is_set():
+            try:
+                p = subprocess.Popen(
+                    ["su", "-", HOST_USER, "-c", f"dconf watch {key}"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                )
+                procs.append(p)
+                assert p.stdout is not None
+                for line in p.stdout:
+                    if stop_event.is_set():
+                        break
+                    s = line.strip()
+                    if not s or s.startswith("/"):
+                        continue
+                    cb(s.strip("'\""))
+            except Exception:
+                pass
+            if not stop_event.is_set():
+                time.sleep(2.0)
+
+    # ---- Persistent logcat watcher for Android -> Sailfish (zero polling) ----
+    pat = re.compile(r"\b(BRIGHT|BMODE|NIGHT|TIME):([0-9]+)\b")
+
+    def watch_android_settings() -> None:
+        while not stop_event.is_set():
+            try:
+                p = subprocess.Popen(
+                    ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--",
+                     "/system/bin/logcat", "-T", "1", "-s", "HybrisDroidSettings:I"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                )
+                procs.append(p)
+                assert p.stdout is not None
+                for line in p.stdout:
+                    if stop_event.is_set():
+                        break
+                    m = pat.search(line)
+                    if not m:
+                        continue
+                    kind, val = m.group(1), m.group(2)
+                    if kind == "BRIGHT":
+                        apply_brightness_to_host(int(val))
+                    elif kind == "BMODE":
+                        apply_bmode_to_host(int(val))
+                    elif kind == "NIGHT":
+                        apply_night_to_host(int(val))
+                    elif kind == "TIME":
+                        apply_time_to_host(val)
+            except Exception:
+                pass
+            if not stop_event.is_set():
+                time.sleep(2.0)
+
+    threads = [
+        threading.Thread(target=watch_dconf, args=(DCONF_THEME_KEY, apply_theme_to_android), daemon=True),
+        threading.Thread(target=watch_dconf, args=(DCONF_TIME_KEY, apply_time_to_android), daemon=True),
+        threading.Thread(target=watch_android_settings, daemon=True),
+    ]
+    for t in threads:
+        t.start()
+
+    print("hybrisdroid-settings-sync: started (zero-polling MCE + dconf + ContentObserver)", flush=True)
+    loop = GLib.MainLoop()
+
+    def _stop(*_):
+        stop_event.set()
+        for p in list(procs):
+            try:
+                p.terminate()
+            except Exception:
+                pass
+        loop.quit()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
