@@ -25,22 +25,56 @@ LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 SESSION_BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
 
 
+PROVIDERS = [
+    ("org.freedesktop.Geoclue.Providers.Hybris", "/org/freedesktop/Geoclue/Providers/Hybris"),
+    ("org.freedesktop.Geoclue.Providers.Mlsdb", "/org/freedesktop/Geoclue/Providers/Mlsdb"),
+]
+
+
+def _connect_provider(bus: "dbus.SessionBus", dest: str, path: str):
+    try:
+        obj = bus.get_object(dest, path, introspect=False)
+        gc = dbus.Interface(obj, "org.freedesktop.Geoclue")
+        gc.AddReference()
+        pos = dbus.Interface(obj, "org.freedesktop.Geoclue.Position")
+        return (gc, pos)
+    except Exception:
+        return None
+
+
+def _read_fix(pos) -> tuple[float, float, float] | None:
+    try:
+        fields, _ts, lat, lon, alt, _acc = pos.GetPosition()
+        if int(fields) & 0x3:
+            lat_f, lon_f = float(lat), float(lon)
+            if lat_f == lat_f and lon_f == lon_f:  # filter NaN
+                alt_f = float(alt)
+                if alt_f != alt_f:
+                    alt_f = 0.0
+                return (lat_f, lon_f, alt_f)
+    except Exception:
+        pass
+    return None
+
+
 def query_geoclue_position() -> tuple[float, float, float] | None:
     """Query Sailfish Geoclue Hybris/Mlsdb provider for (lat, lon, alt)."""
     os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS)
     bus = dbus.SessionBus()
-    for dest, path in [
-        ("org.freedesktop.Geoclue.Providers.Hybris", "/org/freedesktop/Geoclue/Providers/Hybris"),
-        ("org.freedesktop.Geoclue.Providers.Mlsdb", "/org/freedesktop/Geoclue/Providers/Mlsdb"),
-    ]:
-        try:
-            obj = bus.get_object(dest, path)
-            pos = dbus.Interface(obj, "org.freedesktop.Geoclue.Position")
-            fields, _ts, lat, lon, alt, _acc = pos.GetPosition()
-            if int(fields) & 0x3:  # latitude & longitude valid
-                return (float(lat), float(lon), float(alt))
-        except Exception:
+    for dest, path in PROVIDERS:
+        p = _connect_provider(bus, dest, path)
+        if not p:
             continue
+        gc, pos = p
+        try:
+            fix = _read_fix(pos)
+            if fix:
+                return fix
+        finally:
+            try:
+                gc.RemoveReference()
+            except Exception:
+                pass
     return None
 
 
@@ -103,10 +137,22 @@ def main() -> int:
 
     if mode == "daemon":
         enable_android_test_provider()
+        os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS)
+        bus = dbus.SessionBus()
+        active: list[tuple[str, object, object]] = []
         print("hybrisdroid-location: daemon started (Sailfish Geoclue -> Android gps)", flush=True)
         last: tuple[float, float] | None = None
         while True:
-            fix = query_geoclue_position()
+            if not active:
+                for dest, path in PROVIDERS:
+                    p = _connect_provider(bus, dest, path)
+                    if p:
+                        active.append((dest.split(".")[-1], p[0], p[1]))
+            fix = None
+            for _name, _gc, pos in active:
+                fix = _read_fix(pos)
+                if fix:
+                    break
             if fix:
                 key = (round(fix[0], 5), round(fix[1], 5))
                 if key != last:
