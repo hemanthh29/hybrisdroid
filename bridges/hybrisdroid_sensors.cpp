@@ -131,6 +131,13 @@ class HybrisDroidSensors final : public ISensors {
                     ev.u.vec3.z = pkt.z;
                     ev.u.vec3.status = static_cast<SensorStatus>(
                         pkt.flags <= 3 ? pkt.flags : 3);
+                } else if (handle == 3) {
+                    ev.sensorType = SensorType::ORIENTATION;
+                    ev.u.vec3.x = pkt.x;  // azimuth (deg 0..360)
+                    ev.u.vec3.y = pkt.y;  // pitch (deg -180..180)
+                    ev.u.vec3.z = pkt.z;  // roll (deg -90..90)
+                    ev.u.vec3.status = static_cast<SensorStatus>(
+                        pkt.flags <= 3 ? pkt.flags : 3);
                 } else if (handle == 4) {
                     ev.sensorType = SensorType::GYROSCOPE;
                     ev.u.vec3.x = pkt.x;
@@ -173,6 +180,7 @@ class HybrisDroidSensors final : public ISensors {
         hidl_vec<SensorInfo> list = {
             makeSensor(1, "Sailfish Accelerometer", SensorType::ACCELEROMETER, 78.4f, 0.01f, 0.25f, 10000, cont),
             makeSensor(2, "Sailfish Magnetometer", SensorType::MAGNETIC_FIELD, 2000.0f, 0.01f, 0.5f, 10000, cont),
+            makeSensor(3, "Sailfish Orientation", SensorType::ORIENTATION, 360.0f, 0.1f, 0.5f, 20000, cont),
             makeSensor(4, "Sailfish Gyroscope", SensorType::GYROSCOPE, 35.0f, 0.001f, 0.5f, 10000, cont),
             makeSensor(5, "Sailfish Light", SensorType::LIGHT, 40000.0f, 1.0f, 0.1f, 100000, onchg),
             makeSensor(8, "Sailfish Proximity", SensorType::PROXIMITY, 5.0f, 1.0f, 0.1f, 100000, onchg | wake),
@@ -185,8 +193,12 @@ class HybrisDroidSensors final : public ISensors {
         return mode == OperationMode::NORMAL ? Result::OK : Result::INVALID_OPERATION;
     }
 
+    static bool isValidHandle(int32_t h) {
+        return h == 1 || h == 2 || h == 3 || h == 4 || h == 5 || h == 8;
+    }
+
     Return<Result> activate(int32_t sensorHandle, bool enabled) override {
-        if (sensorHandle != 1 && sensorHandle != 2 && sensorHandle != 4 && sensorHandle != 5 && sensorHandle != 8) {
+        if (!isValidHandle(sensorHandle)) {
             return Result::BAD_VALUE;
         }
         mActive[sensorHandle].store(enabled);
@@ -218,17 +230,11 @@ class HybrisDroidSensors final : public ISensors {
 
     Return<Result> batch(int32_t sensorHandle, int64_t /*samplingPeriodNs*/,
                          int64_t /*maxReportLatencyNs*/) override {
-        if (sensorHandle != 1 && sensorHandle != 2 && sensorHandle != 4 && sensorHandle != 5 && sensorHandle != 8) {
-            return Result::BAD_VALUE;
-        }
-        return Result::OK;
+        return isValidHandle(sensorHandle) ? Result::OK : Result::BAD_VALUE;
     }
 
     Return<Result> flush(int32_t sensorHandle) override {
-        if (sensorHandle != 1 && sensorHandle != 2 && sensorHandle != 4 && sensorHandle != 5 && sensorHandle != 8) {
-            return Result::BAD_VALUE;
-        }
-        return Result::OK;
+        return isValidHandle(sensorHandle) ? Result::OK : Result::BAD_VALUE;
     }
 
     Return<Result> injectSensorData(const Event& /*event*/) override {
