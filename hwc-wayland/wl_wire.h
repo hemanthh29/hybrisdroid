@@ -637,6 +637,10 @@ class Client {
                 int32_t vis = 0;
                 memcpy(&vis, p, 4);
                 if (!app_id.empty()) {
+                    {
+                        std::lock_guard<std::mutex> lock(mSendMu);
+                        mFrozen = (vis == 0 || vis == 3);
+                    }
                     ALOGI("HybrisDroidVis: %s %d", app_id.c_str(), vis);
                 }
             } else if (op == 2 /* qt_extended_surface.close */) {
