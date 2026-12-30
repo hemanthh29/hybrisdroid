@@ -348,8 +348,15 @@ class HybrisDroidComposerHal final : public ComposerHal {
             mPendingAcquireFence = -1;
         }
 
-        // Wait on acquireFence before handing buffer to Lipstick (sync_file contract)
-        waitAndCloseFence(acquireFence);
+        // Wait on acquireFence before handing buffer to Lipstick (sync_file contract).
+        // Return the signaled sync_file fd as outPresentFence so SurfaceFlinger's
+        // Scheduler::trackPendingFrame() receives a valid signaled fence instead of -1
+        // (eliminates 120 Hz "Invalid present fence" error spam on every device).
+        if (acquireFence >= 0) {
+            struct pollfd pfd = {acquireFence, POLLIN, 0};
+            ::poll(&pfd, 1, 50);
+            *outPresentFence = acquireFence;
+        }
 
         if (!target || target->numFds <= 0) return Error::NONE;
         if (!mWl.isConnected() && !connectWayland()) return Error::NONE;
