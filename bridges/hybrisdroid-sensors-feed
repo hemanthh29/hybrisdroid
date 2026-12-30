@@ -14,6 +14,7 @@ Packet layout (<qifffI = 28 bytes):
   float  z
   uint32 flags (reserved)
 """
+import math
 import os
 import socket
 import struct
@@ -33,12 +34,15 @@ REL_SOCK = "dev/socket/hybrisdroid_sensors"
 
 SENSOR_SPECS = [
     # (sensorfw plugin, dbus interface, method, Android sensor type, mode)
-    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "xyz"),
+    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel"),
     ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag"),
-    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "xyz"),
+    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro"),
     ("alssensor", "local.ALSSensor", "lux", 5, "scalar"),
     ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar"),
 ]
+
+_MG_TO_MS2 = 9.80665 / 1000.0
+_MDPS_TO_RADS = math.pi / 180000.0
 
 
 def get_sock_path() -> str:
@@ -89,14 +93,22 @@ def main() -> int:
             for name, sid, s, method, atype, mode in active:
                 try:
                     val = getattr(s, method)()
-                    ts = int(val[0]) if len(val) >= 1 else time.monotonic_ns()
+                    # sensorfw timestamps are monotonic microseconds; Android expects nanoseconds.
+                    ts = time.monotonic_ns()
                     flags = 0
-                    if mode == "xyz" and len(val) >= 4:
-                        x, y, z = float(val[1]), float(val[2]), float(val[3])
+                    if mode == "accel" and len(val) >= 4:
+                        # sensorfw Accelerometer: milli-g (mg) -> Android m/s^2
+                        x = float(val[1]) * _MG_TO_MS2
+                        y = float(val[2]) * _MG_TO_MS2
+                        z = float(val[3]) * _MG_TO_MS2
+                    elif mode == "gyro" and len(val) >= 4:
+                        # sensorfw Gyroscope: milli-deg/s (mdps) -> Android rad/s
+                        x = float(val[1]) * _MDPS_TO_RADS
+                        y = float(val[2]) * _MDPS_TO_RADS
+                        z = float(val[3]) * _MDPS_TO_RADS
                     elif mode == "mag" and len(val) >= 5:
                         # sensorfw MagneticField: (ts_us, level, x_nT, y_nT, z_nT, ...)
                         # luigi's hybrismagnetometeradaptor stays at level=1 even with needs_calibration=0.
-                        ts = time.monotonic_ns()
                         raw_lvl = int(val[1])
                         flags = 3 if raw_lvl >= 1 else 0
                         x, y, z = float(val[2]) / 1000.0, float(val[3]) / 1000.0, float(val[4]) / 1000.0
