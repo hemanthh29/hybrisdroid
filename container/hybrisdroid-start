@@ -153,10 +153,14 @@ lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop hwservicemanager
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop persist.debug.wfd.enable 0
 # Hide Android bottom navigation bar (Sailfish handles app switching & gestures)
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop qemu.hw.mainkeys 1
-# Sync host Sailfish OS timezone to Android (clock itself is shared via kernel)
+# Sync host Sailfish OS timezone & locale before zygote starts (so system_server reads them natively)
 HOST_TZ="$(readlink -f /etc/localtime 2>/dev/null | sed 's|^.*/zoneinfo/||' || true)"
 if [ -n "$HOST_TZ" ] && [ -e "/usr/share/zoneinfo/$HOST_TZ" ]; then
     lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop persist.sys.timezone "$HOST_TZ"
+fi
+if [ -f /etc/locale.conf ]; then
+    HOST_LOCALE="$(grep -m1 '^LANG=' /etc/locale.conf | cut -d= -f2 | cut -d. -f1 | tr '_' '-')"
+    [ -n "$HOST_LOCALE" ] && lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop persist.sys.locale "$HOST_LOCALE" || true
 fi
 
 # Start minimal Android 14 runtime helpers needed by system_server
@@ -190,5 +194,29 @@ done
 if [ -x "/home/.hybrisdroid/bin/hybrisdroid-location" ] && ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-location daemon" >/dev/null 2>&1; then
     nohup /home/.hybrisdroid/bin/hybrisdroid-location daemon >/tmp/hybrisdroid-location.log 2>&1 </dev/null &
 fi
+
+# Sync runtime Sailfish prefs (timezone broadcast, 12h/24h format, dark/light theme) once booted
+(
+    for _ in $(seq 1 30); do
+        if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop sys.boot_completed 2>/dev/null || true)" = "1" ]; then
+            break
+        fi
+        sleep 1
+    done
+    if [ -n "$HOST_TZ" ]; then
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/service call alarm 3 s16 "$HOST_TZ" >/dev/null 2>&1 || true
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/am broadcast -a android.intent.action.TIMEZONE_CHANGED --es time-zone "$HOST_TZ" >/dev/null 2>&1 || true
+    fi
+    HOST_FMT24="$(su - defaultuser -c 'dconf read /sailfish/i18n/lc_timeformat24h' 2>/dev/null | tr -d "' " || true)"
+    if [ "$HOST_FMT24" = "12" ] || [ "$HOST_FMT24" = "24" ]; then
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/settings put system time_12_24 "$HOST_FMT24" >/dev/null 2>&1 || true
+    fi
+    HOST_SCHEME="$(su - defaultuser -c 'dconf read /desktop/jolla/theme/color_scheme' 2>/dev/null | tr -d " " || true)"
+    if [ "$HOST_SCHEME" = "0" ]; then
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/cmd uimode night yes >/dev/null 2>&1 || true
+    elif [ "$HOST_SCHEME" = "1" ]; then
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/cmd uimode night no >/dev/null 2>&1 || true
+    fi
+) >/dev/null 2>&1 &
 
 echo "hybrisdroid-start: RUNNING (pid=$PID)"
