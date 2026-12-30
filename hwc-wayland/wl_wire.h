@@ -106,6 +106,8 @@ class Client {
             if (mBoundSeat) {
                 mTouchId = allocIdLocked();
                 sendMsgLocked(mBoundSeat, 2 /* get_touch */, {mTouchId});
+                mKeyboardId = allocIdLocked();
+                sendMsgLocked(mBoundSeat, 1 /* get_keyboard */, {mKeyboardId});
             }
         }
 
@@ -696,10 +698,16 @@ class Client {
                 ev.type = TouchEvent::CANCEL;
                 mOnTouch(ev);
             }
+        } else if (oid == mKeyboardId) {
+            if (op == 1 /* enter */) {
+                ALOGI("HybrisDroidFocus: gained");
+            } else if (op == 2 /* leave */) {
+                ALOGI("HybrisDroidFocus: lost");
+            }
         } else if (op == 0 /* wl_buffer.release or wl_callback.done */) {
             if (oid != mRegistryId && oid != mBoundXdg && oid != mXdgSurfaceId &&
                 oid != mXdgToplevelId && !mShellSurfaceIds.count(oid) &&
-                !mExtSurfaceIds.count(oid) && oid != mTouchId && oid != 1) {
+                !mExtSurfaceIds.count(oid) && oid != mTouchId && oid != mKeyboardId && oid != 1) {
                 bool isKnown = false;
                 {
                     std::lock_guard<std::mutex> lock(mBufMu);
@@ -735,6 +743,7 @@ class Client {
     uint32_t mBoundXdg = 0;
     uint32_t mBoundSeat = 0;
     uint32_t mTouchId = 0;
+    uint32_t mKeyboardId = 0;
     uint32_t mSurfaceId = 0;
     uint32_t mXdgSurfaceId = 0;
     uint32_t mXdgToplevelId = 0;

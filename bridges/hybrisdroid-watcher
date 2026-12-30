@@ -22,6 +22,7 @@ DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
 LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
+FOCUS_LOST_RE = re.compile(r"HybrisDroidFocus:\s*lost")
 HOME_RE = re.compile(r"HybrisDroidHome.*:\s*HOME")
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
@@ -354,6 +355,13 @@ def main() -> int:
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
+            if FOCUS_LOST_RE.search(line):
+                subprocess.run(
+                    LXC + ["/system/bin/input", "keyevent", "127"],  # KEYCODE_MEDIA_PAUSE
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                )
+                print("hybrisdroid-watcher: Android card lost focus (Recents/Home) -> KEYCODE_MEDIA_PAUSE", flush=True)
+                continue
             if HOME_RE.search(line):
                 print("hybrisdroid-watcher: Android HOME -> hiding active card to return to Sailfish", flush=True)
                 subprocess.run([WM_BIN, "freeze"], check=False)
