@@ -88,13 +88,20 @@ def main() -> int:
         return 1
 
     tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    last_raw_ts: dict[str, int] = {}
     try:
         while True:
             for name, sid, s, method, atype, mode in active:
                 try:
                     val = getattr(s, method)()
+                    if not val:
+                        continue
+                    raw_ts = int(val[0])
+                    if raw_ts == last_raw_ts.get(name):
+                        continue
+                    last_raw_ts[name] = raw_ts
                     # sensorfw timestamps are monotonic microseconds; Android expects nanoseconds.
-                    ts = time.monotonic_ns()
+                    ts = raw_ts * 1000
                     flags = 0
                     if mode == "accel" and len(val) >= 4:
                         # sensorfw Accelerometer: milli-g (mg) -> Android m/s^2
