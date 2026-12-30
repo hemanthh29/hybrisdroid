@@ -242,7 +242,7 @@ service hybrisdroid_cameraserver /system/bin/cameraserver
     group audio camera input drmrpc
     disabled
 
-service hybrisdroid_idmap2d /system/bin/idmap2d
+service idmap2d /system/bin/idmap2d
     class core
     user system
     group system
