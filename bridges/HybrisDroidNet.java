@@ -21,10 +21,12 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkProvider;
 import android.net.NetworkRequest;
 import android.net.NetworkScore;
+import android.net.wifi.WifiInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -94,6 +96,9 @@ public final class HybrisDroidNet {
     private static class TransportInfo {
         String transport = "";
         String label = "";
+        String bssid = "";
+        int rssi = -55;
+        int freq = 0;
     }
 
     private static TransportInfo readTransport() {
@@ -110,6 +115,20 @@ public final class HybrisDroidNet {
                 JSONObject conn = obj.optJSONObject("connected");
                 if (conn != null) {
                     info.label = conn.optString("ssid", "");
+                    info.bssid = conn.optString("bssid", "");
+                    info.freq = conn.optInt("freq", 0);
+                }
+                if (!info.bssid.isEmpty()) {
+                    JSONArray nets = obj.optJSONArray("networks");
+                    if (nets != null) {
+                        for (int i = 0; i < nets.length(); i++) {
+                            JSONObject net = nets.optJSONObject(i);
+                            if (net != null && info.bssid.equalsIgnoreCase(net.optString("bssid", ""))) {
+                                info.rssi = net.optInt("rssi", info.rssi);
+                                break;
+                            }
+                        }
+                    }
                 }
             } else if ("cellular".equals(info.transport)) {
                 info.label = obj.optString("carrier", "");
@@ -178,6 +197,17 @@ public final class HybrisDroidNet {
                 .setLinkDownstreamBandwidthKbps(100000);
         if (isWifi) {
             ncb.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+            WifiInfo.Builder wb = new WifiInfo.Builder()
+                    .setNetworkId(1)
+                    .setRssi(info.rssi);
+            if (!info.label.isEmpty()) {
+                wb.setSsid(info.label.getBytes(StandardCharsets.UTF_8));
+            }
+            if (!info.bssid.isEmpty()) {
+                wb.setBssid(info.bssid);
+            }
+            ncb.setTransportInfo(wb.build());
+            ncb.setSignalStrength(info.rssi);
         }
 
         NetworkCapabilities nc = ncb.build();
