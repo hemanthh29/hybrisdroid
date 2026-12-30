@@ -17,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -49,6 +50,7 @@ using android::hardware::sensors::V1_0::SharedMemInfo;
 namespace {
 
 constexpr const char* kSensorsSock = "/dev/socket/hybrisdroid_sensors";
+constexpr const char* kActiveMaskPath = "/data/local/tmp/hybrisdroid_sensors_active";
 constexpr size_t kMaxQueue = 128;
 
 struct __attribute__((packed)) SensorPacket {
@@ -166,8 +168,24 @@ class HybrisDroidSensors final : public ISensors {
         });
     }
 
+    void writeActiveMask() {
+        uint32_t mask = 0;
+        for (int h = 0; h < 16; ++h) {
+            if (mActive[h].load()) mask |= (1u << h);
+        }
+        FILE* f = std::fopen(kActiveMaskPath, "w");
+        if (f) {
+            std::fprintf(f, "%u\n", mask);
+            std::fclose(f);
+            ::chmod(kActiveMaskPath, 0644);
+        }
+    }
+
    public:
-    HybrisDroidSensors() { startRxThread(); }
+    HybrisDroidSensors() {
+        writeActiveMask();
+        startRxThread();
+    }
     ~HybrisDroidSensors() override {
         mStop.store(true);
         mCv.notify_all();
@@ -203,6 +221,7 @@ class HybrisDroidSensors final : public ISensors {
             return Result::BAD_VALUE;
         }
         mActive[sensorHandle].store(enabled);
+        writeActiveMask();
         mCv.notify_all();
         return Result::OK;
     }

@@ -40,6 +40,7 @@ except ImportError:
 LXC_BASE = "/home/.hybrisdroid/lxc"
 LXC_NAME = "hybrisdroid"
 REL_SOCK = "dev/socket/hybrisdroid_sensors"
+ACTIVE_MASK_PATH = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_sensors_active"
 
 SENSOR_SPECS = [
     # (sensorfw plugin, dbus interface, method, Android sensor type, mode, interval_ms)
@@ -126,6 +127,14 @@ def _start_sensor(s, sid: int, interval_ms: int) -> None:
     s.start(dbus.Int32(sid))
 
 
+def read_active_mask() -> int:
+    try:
+        with open(ACTIVE_MASK_PATH, "r", encoding="ascii") as f:
+            return int(f.read().strip() or "0")
+    except Exception:
+        return 0
+
+
 def main() -> int:
     # Sailfish sensorfwd ALREADY applies transformation_matrix from
     # /etc/sensorfw/primaryuse.conf to output the right-handed device frame
@@ -133,7 +142,7 @@ def main() -> int:
     # Verified mathematically against Sailfish's calibrated compasssensor:
     #   raw sensorfw mag (+23.66, -16.89) -> Android heading 234.5° vs compass 237.0°.
     # Do NOT invert transformation_matrix here.
-    print("hybrisdroid-sensors-feed: using sensorfw right-handed device frame directly", flush=True)
+    print("hybrisdroid-sensors-feed: started (on-demand D-Bus, sensorfw right-handed frame)", flush=True)
 
     sock_path = get_sock_path()
     bus = dbus.SystemBus()
@@ -142,46 +151,68 @@ def main() -> int:
         "local.SensorManager",
     )
     pid = dbus.Int64(os.getpid())
-    active = []
+    specs_by_type = {spec[3]: spec for spec in SENSOR_SPECS}
+    # atype -> (name, sid, proxy, method, mode, interval_ms)
+    running_sensors: dict[int, tuple] = {}
     rot_sensor = None
     rot_sid = -1
 
-    # Optional: pair rotationsensor pitch/roll with compasssensor azimuth.
-    try:
-        sm.loadPlugin("rotationsensor")
-        rot_sid = int(sm.requestSensor("rotationsensor", pid))
-        if rot_sid >= 0:
-            rot_sensor = dbus.Interface(
-                bus.get_object("com.nokia.SensorService", "/SensorManager/rotationsensor"),
-                "local.RotationSensor",
-            )
-            _start_sensor(rot_sensor, rot_sid, 50)
-            print(f"hybrisdroid-sensors-feed: active rotationsensor (session={rot_sid}, 50ms)", flush=True)
-    except Exception:
-        rot_sensor = None
-        rot_sid = -1
-
-    for name, iface, method, atype, mode, interval_ms in SENSOR_SPECS:
+    def start_one(atype: int) -> None:
+        nonlocal rot_sensor, rot_sid
+        if atype in running_sensors:
+            return
+        spec = specs_by_type.get(atype)
+        if not spec:
+            return
+        name, iface, method, _, mode, interval_ms = spec
         try:
             sm.loadPlugin(name)
             sid = int(sm.requestSensor(name, pid))
-            if sid >= 0:
-                s = dbus.Interface(
-                    bus.get_object("com.nokia.SensorService", f"/SensorManager/{name}"),
-                    iface,
-                )
-                _start_sensor(s, sid, interval_ms)
-                active.append((name, sid, s, method, atype, mode, interval_ms))
-                print(
-                    f"hybrisdroid-sensors-feed: active {name} (type={atype}, session={sid}, {interval_ms}ms)",
-                    flush=True,
-                )
+            if sid < 0:
+                return
+            s = dbus.Interface(
+                bus.get_object("com.nokia.SensorService", f"/SensorManager/{name}"),
+                iface,
+            )
+            _start_sensor(s, sid, interval_ms)
+            running_sensors[atype] = (name, sid, s, method, mode, interval_ms)
+            if mode == "compass" and rot_sensor is None:
+                try:
+                    sm.loadPlugin("rotationsensor")
+                    rsid = int(sm.requestSensor("rotationsensor", pid))
+                    if rsid >= 0:
+                        rs = dbus.Interface(
+                            bus.get_object("com.nokia.SensorService", "/SensorManager/rotationsensor"),
+                            "local.RotationSensor",
+                        )
+                        _start_sensor(rs, rsid, 50)
+                        rot_sensor = rs
+                        rot_sid = rsid
+                except Exception:
+                    rot_sensor = None
+                    rot_sid = -1
         except Exception as exc:
             print(f"hybrisdroid-sensors-feed: skip {name}: {exc}", flush=True)
 
-    if not active:
-        print("hybrisdroid-sensors-feed: no sensors acquired", file=sys.stderr)
-        return 1
+    def stop_one(atype: int) -> None:
+        nonlocal rot_sensor, rot_sid
+        entry = running_sensors.pop(atype, None)
+        if not entry:
+            return
+        name, sid, s, _method, mode, _interval_ms = entry
+        try:
+            s.stop(dbus.Int32(sid))
+            sm.releaseSensor(name, dbus.Int32(sid), pid)
+        except Exception:
+            pass
+        if mode == "compass" and rot_sensor is not None and rot_sid >= 0:
+            try:
+                rot_sensor.stop(dbus.Int32(rot_sid))
+                sm.releaseSensor("rotationsensor", dbus.Int32(rot_sid), pid)
+            except Exception:
+                pass
+            rot_sensor = None
+            rot_sid = -1
 
     running = True
 
@@ -194,12 +225,26 @@ def main() -> int:
 
     tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     last_raw_ts: dict[str, int] = {}
-    last_change_mono: dict[str, float] = {name: time.monotonic() for name, *_ in active}
+    last_change_mono: dict[str, float] = {}
     last_kick_mono: dict[str, float] = {}
     try:
         while running:
+            mask = read_active_mask()
+            # Sync running sensorfw sessions strictly to Android's active bitmask.
+            for atype in specs_by_type:
+                want = bool(mask & (1 << atype))
+                if want and atype not in running_sensors:
+                    start_one(atype)
+                    last_change_mono[specs_by_type[atype][0]] = time.monotonic()
+                elif not want and atype in running_sensors:
+                    stop_one(atype)
+
+            if not running_sensors:
+                time.sleep(0.25)
+                continue
+
             now_mono = time.monotonic()
-            for name, sid, s, method, atype, mode, interval_ms in active:
+            for atype, (name, sid, s, method, mode, interval_ms) in list(running_sensors.items()):
                 try:
                     val = getattr(s, method)()
                     if not val:
@@ -234,16 +279,15 @@ def main() -> int:
                         y = float(val[3]) / 1000.0
                         z = float(val[4]) / 1000.0
                     elif mode == "compass" and len(val) >= 5:
-                        # sensorfw Compass: (ts_us, degrees, raw_deg, corrected_deg, level)
-                        x = float(val[1])  # azimuth 0..360 deg
+                        x = float(val[1])
                         flags = max(0, min(3, int(val[4])))
                         y, z = 0.0, 0.0
                         if rot_sensor is not None:
                             try:
                                 rval = rot_sensor.rotation()
                                 if len(rval) >= 4:
-                                    y = float(rval[1])  # pitch
-                                    z = float(rval[2])  # roll
+                                    y = float(rval[1])
+                                    z = float(rval[2])
                             except Exception:
                                 pass
                     elif mode == "scalar" and len(val) >= 2:
@@ -261,18 +305,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        if rot_sensor is not None and rot_sid >= 0:
-            try:
-                rot_sensor.stop(dbus.Int32(rot_sid))
-                sm.releaseSensor("rotationsensor", dbus.Int32(rot_sid), pid)
-            except Exception:
-                pass
-        for name, sid, s, *_ in active:
-            try:
-                s.stop(dbus.Int32(sid))
-                sm.releaseSensor(name, dbus.Int32(sid), pid)
-            except Exception:
-                pass
+        for atype in list(running_sensors.keys()):
+            stop_one(atype)
         tx.close()
     return 0
 
