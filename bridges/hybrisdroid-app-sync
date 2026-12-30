@@ -154,19 +154,32 @@ def main() -> int:
                 pass
 
     removed = 0
-    for fname in os.listdir(DESKTOP_DIR):
-        if not fname.startswith("hybrisdroid-") or not fname.endswith(".desktop"):
-            continue
-        if fname in active_files:
-            continue
-        path = os.path.join(DESKTOP_DIR, fname)
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                if "X-HybrisDroid-Package=" in f.read():
-                    os.remove(path)
-                    removed += 1
-        except OSError:
-            pass
+    boot_ok = False
+    try:
+        bc = subprocess.check_output(
+            ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--",
+             "/system/bin/getprop", "sys.boot_completed"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        ).strip()
+        boot_ok = (bc == "1")
+    except Exception:
+        boot_ok = False
+    if boot_ok and len(apps) >= 3:
+        for fname in os.listdir(DESKTOP_DIR):
+            if not fname.startswith("hybrisdroid-") or not fname.endswith(".desktop"):
+                continue
+            if fname in active_files:
+                continue
+            path = os.path.join(DESKTOP_DIR, fname)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    if "X-HybrisDroid-Package=" in f.read():
+                        os.remove(path)
+                        removed += 1
+            except OSError:
+                pass
+    else:
+        print(f"hybrisdroid-app-sync: skipping stale cleanup (boot_ok={boot_ok}, count={len(apps)})")
 
     print(f"hybrisdroid-app-sync: synced {len(apps)} apps ({icons_copied}/13+ real PNG icons), removed {removed} stale")
     return 0
