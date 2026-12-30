@@ -198,8 +198,18 @@ if [ -x "/home/.hybrisdroid/bin/hybrisdroid-wifi-scan" ] && ! pgrep -f "/home/.h
     nohup /home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon >/tmp/hybrisdroid-wifi-scan.log 2>&1 </dev/null &
 fi
 
-# Sync runtime Sailfish prefs (timezone broadcast, 12h/24h format, dark/light theme) once booted
+# Grant GMS location appops before NetworkLocationService binds on boot,
+# then sync runtime Sailfish prefs once sys.boot_completed=1.
 (
+    for _ in $(seq 1 30); do
+        if lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/service check appops 2>/dev/null | grep -q "found"; then
+            for op in COARSE_LOCATION FINE_LOCATION MONITOR_LOCATION MONITOR_HIGH_POWER_LOCATION; do
+                lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/appops set com.google.android.gms "$op" allow >/dev/null 2>&1 || true
+            done
+            break
+        fi
+        sleep 1
+    done
     for _ in $(seq 1 30); do
         if [ "$(lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/getprop sys.boot_completed 2>/dev/null || true)" = "1" ]; then
             break
