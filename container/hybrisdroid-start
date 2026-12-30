@@ -2,6 +2,9 @@
 # Start the isolated HybrisDroid Android 14 LXC container and restore /apex + /linkerconfig
 # inside the container's mount namespace (after droid-hal-init replaces them with empty tmpfs).
 set -eu
+# Ensure droid-hal-init creates /dev/__properties__/* as 0444 (inheriting umask 077
+# from systemd/ctld causes zygote64 SIGSEGV in __system_property_serial).
+umask 022
 
 PROFILE="${1:-/home/.hybrisdroid/profiles/luigi.conf}"
 [ -f "$PROFILE" ] || { echo "Missing profile: $PROFILE" >&2; exit 1; }
