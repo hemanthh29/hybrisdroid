@@ -127,11 +127,13 @@ def _start_sensor(s, sid: int, interval_ms: int) -> None:
 
 
 def main() -> int:
-    transforms = load_sensorfw_transforms()
-    accel_mat, accel_scale = transforms.get("accelerometer", (_IDENTITY, 1.0))
-    mag_mat, mag_scale = transforms.get("magnetometer", (_IDENTITY, 1.0))
-    gyro_mat, gyro_scale = transforms.get("gyroscope", (_IDENTITY, 1.0))
-    print(f"hybrisdroid-sensors-feed: loaded transforms mag_inv={mag_mat} accel_inv={accel_mat}", flush=True)
+    # Sailfish sensorfwd ALREADY applies transformation_matrix from
+    # /etc/sensorfw/primaryuse.conf to output the right-handed device frame
+    # (which matches Android's coordinate system across Sailfish devices).
+    # Verified mathematically against Sailfish's calibrated compasssensor:
+    #   raw sensorfw mag (+23.66, -16.89) -> Android heading 234.5° vs compass 237.0°.
+    # Do NOT invert transformation_matrix here.
+    print("hybrisdroid-sensors-feed: using sensorfw right-handed device frame directly", flush=True)
 
     sock_path = get_sock_path()
     bus = dbus.SystemBus()
@@ -219,21 +221,18 @@ def main() -> int:
                     ts = raw_ts * 1000
                     flags = 0
                     if mode == "accel" and len(val) >= 4:
-                        ax = float(val[1]) * _MG_TO_MS2
-                        ay = float(val[2]) * _MG_TO_MS2
-                        az = float(val[3]) * _MG_TO_MS2
-                        x, y, z = apply_transform(ax, ay, az, accel_mat, accel_scale)
+                        x = float(val[1]) * _MG_TO_MS2
+                        y = float(val[2]) * _MG_TO_MS2
+                        z = float(val[3]) * _MG_TO_MS2
                     elif mode == "gyro" and len(val) >= 4:
-                        gx = float(val[1]) * _MDPS_TO_RADS
-                        gy = float(val[2]) * _MDPS_TO_RADS
-                        gz = float(val[3]) * _MDPS_TO_RADS
-                        x, y, z = apply_transform(gx, gy, gz, gyro_mat, gyro_scale)
+                        x = float(val[1]) * _MDPS_TO_RADS
+                        y = float(val[2]) * _MDPS_TO_RADS
+                        z = float(val[3]) * _MDPS_TO_RADS
                     elif mode == "mag" and len(val) >= 5:
                         flags = max(0, min(3, int(val[1])))
-                        mx = float(val[2]) / 1000.0
-                        my = float(val[3]) / 1000.0
-                        mz = float(val[4]) / 1000.0
-                        x, y, z = apply_transform(mx, my, mz, mag_mat, mag_scale)
+                        x = float(val[2]) / 1000.0
+                        y = float(val[3]) / 1000.0
+                        z = float(val[4]) / 1000.0
                     elif mode == "compass" and len(val) >= 5:
                         # sensorfw Compass: (ts_us, degrees, raw_deg, corrected_deg, level)
                         x = float(val[1])  # azimuth 0..360 deg
