@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Sailfish OS sensorfw -> HybrisDroid raw sensor feed daemon.
+"""Sailfish OS sensorfw -> HybrisDroid event-driven sensor feed daemon.
 
-Multi-device design:
-  - Dynamically parses `transformation_matrix` and `scale_coefficient` from
-    /etc/sensorfw/primaryuse.conf and /etc/sensorfw/sensord.conf.d/*.conf
-    (inverting orthonormal sensor matrices to restore Android's right-handed
-    device coordinate frame on any Sailfish OS device — zero hardcoding).
-  - Gracefully skips any sensor plugin absent on a given device.
-  - Exposes real calibration levels directly from sensorfwd (no faked flags).
-  - Uses 50 Hz (20 ms) property polling with strict timestamp deduplication
-    and a stale-session watchdog because Sailfish sensorfwd does not reliably
-    emit D-Bus `dataAvailable` signals on libhybris devices.
+Architecture (multi-device Sailfish OS portable):
+  - D-Bus is used ONLY for session lifecycle (loadPlugin / requestSensor /
+    setStandbyOverride / setInterval / start / stop / releaseSensor) when
+    Android's active sensor bitmask changes.
+  - High-rate motion/orientation streams (accel, mag, gyro, compass, rotation)
+    are read via zero-polling binary push directly from /run/sensord.sock
+    using selectors.DefaultSelector() — eliminating ~150 D-Bus calls/sec
+    (and cutting dbus-daemon/sensorfwd/Python CPU drastically during Maps/games).
+  - Slow environmental sensors (ALS light, proximity) poll every 500ms / 250ms
+    so they always emit an initial value even when ambient light is static.
+  - Strictly on-demand: reads /data/local/tmp/hybrisdroid_sensors_active
+    written by hybrisdroid-sensors; sleeps when mask == 0 (0.0% idle CPU).
 
 Packet layout (<qifffI = 28 bytes):
   int64  timestamp_ns (sensorfw monotonic us * 1000)
@@ -20,10 +22,9 @@ Packet layout (<qifffI = 28 bytes):
   float  z
   uint32 flags        (calibration level 0..3 for MAG/ORIENTATION)
 """
-import configparser
-import glob
 import math
 import os
+import selectors
 import signal
 import socket
 import struct
@@ -40,72 +41,21 @@ except ImportError:
 LXC_BASE = "/home/.hybrisdroid/lxc"
 LXC_NAME = "hybrisdroid"
 REL_SOCK = "dev/socket/hybrisdroid_sensors"
+SENSORD_SOCK = "/run/sensord.sock"
 ACTIVE_MASK_PATH = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_sensors_active"
 
+# (sensorfw plugin, dbus interface, method, Android sensor type, mode, interval_ms, use_socket, rec_fmt)
 SENSOR_SPECS = [
-    # (sensorfw plugin, dbus interface, method, Android sensor type, mode, interval_ms)
-    # Keep motion sensors (accel/mag/gyro) at 50 Hz (20 ms) when active so GMS
-    # compass fusion never drops accuracy to LOW; on-demand bitmask keeps idle CPU at 0%.
-    # Keep slow environmental sensors (light/proximity) heavily throttled.
-    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel", 20),
-    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag", 20),
-    ("compasssensor", "local.CompassSensor", "value", 3, "compass", 50),
-    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro", 20),
-    ("alssensor", "local.ALSSensor", "lux", 5, "scalar", 500),
-    ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar", 250),
+    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel", 20, True, "<IQfffI"),
+    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag", 20, True, "<IQiiiiiiiI"),
+    ("compasssensor", "local.CompassSensor", "value", 3, "compass", 50, True, "<IQiiii"),
+    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro", 20, True, "<IQfffI"),
+    ("alssensor", "local.ALSSensor", "lux", 5, "scalar", 500, False, ""),
+    ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar", 250, False, ""),
 ]
 
 _MG_TO_MS2 = 9.80665 / 1000.0
 _MDPS_TO_RADS = math.pi / 180000.0
-_IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-
-
-def load_sensorfw_transforms() -> dict[str, tuple[tuple[float, ...], float]]:
-    """Read per-sensor (inverse_3x3_matrix, scale_coefficient) from sensorfw config."""
-    cfg = configparser.ConfigParser(interpolation=None)
-    files = sorted(glob.glob("/etc/sensorfw/sensord.conf.d/*.conf"))
-    if os.path.exists("/etc/sensorfw/primaryuse.conf"):
-        files.append("/etc/sensorfw/primaryuse.conf")
-    try:
-        cfg.read(files)
-    except Exception:
-        return {}
-
-    out: dict[str, tuple[tuple[float, ...], float]] = {}
-    for section in ("accelerometer", "magnetometer", "gyroscope"):
-        mat = _IDENTITY
-        scale = 1.0
-        if cfg.has_section(section):
-            raw_mat = cfg.get(section, "transformation_matrix", fallback="").strip().strip('"\'')
-            if raw_mat:
-                try:
-                    vals = tuple(float(v.strip()) for v in raw_mat.split(","))
-                    if len(vals) == 9:
-                        # Orthonormal sensor transformation matrix: inverse == transpose.
-                        mat = (
-                            vals[0], vals[3], vals[6],
-                            vals[1], vals[4], vals[7],
-                            vals[2], vals[5], vals[8],
-                        )
-                except ValueError:
-                    pass
-            try:
-                s = float(cfg.get(section, "scale_coefficient", fallback="1").strip().strip('"\''))
-                if s != 0.0:
-                    scale = s
-            except ValueError:
-                pass
-        out[section] = (mat, scale)
-    return out
-
-
-def apply_transform(x: float, y: float, z: float, inv_mat: tuple[float, ...], scale: float) -> tuple[float, float, float]:
-    xs, ys, zs = x / scale, y / scale, z / scale
-    return (
-        inv_mat[0] * xs + inv_mat[1] * ys + inv_mat[2] * zs,
-        inv_mat[3] * xs + inv_mat[4] * ys + inv_mat[5] * zs,
-        inv_mat[6] * xs + inv_mat[7] * ys + inv_mat[8] * zs,
-    )
 
 
 def get_sock_path() -> str:
@@ -118,7 +68,23 @@ def get_sock_path() -> str:
     return f"/proc/{pid}/root/{REL_SOCK}"
 
 
-def _start_sensor(s, sid: int, interval_ms: int) -> None:
+def _open_sensord_socket(sid: int) -> socket.socket | None:
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(1.0)
+        sock.connect(SENSORD_SOCK)
+        sock.sendall(struct.pack("<I", sid))
+        ack = sock.recv(1)
+        if ack != b"\n":
+            sock.close()
+            return None
+        sock.setblocking(False)
+        return sock
+    except OSError:
+        return None
+
+
+def _start_sensor_dbus(s, sid: int, interval_ms: int) -> None:
     try:
         s.setStandbyOverride(dbus.Int32(sid), dbus.Boolean(True))
     except Exception:
@@ -139,13 +105,7 @@ def read_active_mask() -> int:
 
 
 def main() -> int:
-    # Sailfish sensorfwd ALREADY applies transformation_matrix from
-    # /etc/sensorfw/primaryuse.conf to output the right-handed device frame
-    # (which matches Android's coordinate system across Sailfish devices).
-    # Verified mathematically against Sailfish's calibrated compasssensor:
-    #   raw sensorfw mag (+23.66, -16.89) -> Android heading 234.5° vs compass 237.0°.
-    # Do NOT invert transformation_matrix here.
-    print("hybrisdroid-sensors-feed: started (on-demand D-Bus, sensorfw right-handed frame)", flush=True)
+    print("hybrisdroid-sensors-feed: started (on-demand /run/sensord.sock push + D-Bus lifecycle)", flush=True)
 
     sock_path = get_sock_path()
     bus = dbus.SystemBus()
@@ -155,19 +115,84 @@ def main() -> int:
     )
     pid = dbus.Int64(os.getpid())
     specs_by_type = {spec[3]: spec for spec in SENSOR_SPECS}
-    # atype -> (name, sid, proxy, method, mode, interval_ms)
-    running_sensors: dict[int, tuple] = {}
-    rot_sensor = None
-    rot_sid = -1
+    sel = selectors.DefaultSelector()
+
+    # atype -> dict of session state
+    running_sensors: dict[int, dict] = {}
+    rot_state: dict | None = None
+    last_rot_yz = (0.0, 0.0)
+    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+
+    def send_pkt(ts_us: int, atype: int, x: float, y: float, z: float, flags: int) -> None:
+        pkt = struct.pack("<qifffI", ts_us * 1000, atype, x, y, z, flags)
+        try:
+            tx.sendto(pkt, sock_path)
+        except OSError:
+            pass
+
+    def handle_record(state: dict, vals: tuple) -> None:
+        nonlocal last_rot_yz
+        mode = state["mode"]
+        atype = state["atype"]
+        ts_us = int(vals[1])
+        if ts_us == 0 or ts_us == state["last_ts"]:
+            return
+        state["last_ts"] = ts_us
+        flags = 0
+        if mode == "accel":
+            x = float(vals[2]) * _MG_TO_MS2
+            y = float(vals[3]) * _MG_TO_MS2
+            z = float(vals[4]) * _MG_TO_MS2
+        elif mode == "gyro":
+            x = float(vals[2]) * _MDPS_TO_RADS
+            y = float(vals[3]) * _MDPS_TO_RADS
+            z = float(vals[4]) * _MDPS_TO_RADS
+        elif mode == "mag":
+            x = float(vals[2]) / 1000.0
+            y = float(vals[3]) / 1000.0
+            z = float(vals[4]) / 1000.0
+            flags = max(0, min(3, int(vals[8])))
+        elif mode == "compass":
+            x = float(vals[2])
+            flags = max(0, min(3, int(vals[5])))
+            y, z = last_rot_yz
+        elif mode == "rotation":
+            last_rot_yz = (float(vals[2]), float(vals[3]))
+            return
+        else:
+            return
+        send_pkt(ts_us, atype, x, y, z, flags)
+
+    def drain_socket(state: dict) -> bool:
+        dsock: socket.socket = state["sock"]
+        rec_size: int = state["rec_size"]
+        rec_unpack = state["rec_unpack"]
+        try:
+            chunk = dsock.recv(4096)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        if not chunk:
+            return False
+        buf = state["buf"] + chunk
+        off = 0
+        blen = len(buf)
+        while off + rec_size <= blen:
+            vals = rec_unpack(buf, off)
+            off += rec_size
+            handle_record(state, vals)
+        state["buf"] = buf[off:]
+        return True
 
     def start_one(atype: int) -> None:
-        nonlocal rot_sensor, rot_sid
+        nonlocal rot_state
         if atype in running_sensors:
             return
         spec = specs_by_type.get(atype)
         if not spec:
             return
-        name, iface, method, _, mode, interval_ms = spec
+        name, iface, method, _, mode, interval_ms, use_socket, rec_fmt = spec
         try:
             sm.loadPlugin(name)
             sid = int(sm.requestSensor(name, pid))
@@ -177,9 +202,29 @@ def main() -> int:
                 bus.get_object("com.nokia.SensorService", f"/SensorManager/{name}"),
                 iface,
             )
-            _start_sensor(s, sid, interval_ms)
-            running_sensors[atype] = (name, sid, s, method, mode, interval_ms)
-            if mode == "compass" and rot_sensor is None:
+            dsock = _open_sensord_socket(sid) if use_socket else None
+            _start_sensor_dbus(s, sid, interval_ms)
+            rec_size = struct.calcsize(rec_fmt) if rec_fmt else 0
+            state = {
+                "name": name,
+                "sid": sid,
+                "proxy": s,
+                "method": method,
+                "atype": atype,
+                "mode": mode,
+                "interval_ms": interval_ms,
+                "sock": dsock,
+                "rec_size": rec_size,
+                "rec_unpack": struct.Struct(rec_fmt).unpack_from if rec_fmt else None,
+                "buf": b"",
+                "last_ts": -1,
+                "next_poll": 0.0,
+            }
+            if dsock is not None:
+                sel.register(dsock, selectors.EVENT_READ, state)
+            running_sensors[atype] = state
+
+            if mode == "compass" and rot_state is None:
                 try:
                     sm.loadPlugin("rotationsensor")
                     rsid = int(sm.requestSensor("rotationsensor", pid))
@@ -188,34 +233,86 @@ def main() -> int:
                             bus.get_object("com.nokia.SensorService", "/SensorManager/rotationsensor"),
                             "local.RotationSensor",
                         )
-                        _start_sensor(rs, rsid, 50)
-                        rot_sensor = rs
-                        rot_sid = rsid
+                        rsock = _open_sensord_socket(rsid)
+                        _start_sensor_dbus(rs, rsid, 50)
+                        rot_state = {
+                            "name": "rotationsensor",
+                            "sid": rsid,
+                            "proxy": rs,
+                            "method": "rotation",
+                            "atype": 0,
+                            "mode": "rotation",
+                            "interval_ms": 50,
+                            "sock": rsock,
+                            "rec_size": struct.calcsize("<IQfffI"),
+                            "rec_unpack": struct.Struct("<IQfffI").unpack_from,
+                            "buf": b"",
+                            "last_ts": -1,
+                            "next_poll": 0.0,
+                        }
+                        if rsock is not None:
+                            sel.register(rsock, selectors.EVENT_READ, rot_state)
                 except Exception:
-                    rot_sensor = None
-                    rot_sid = -1
+                    rot_state = None
         except Exception as exc:
             print(f"hybrisdroid-sensors-feed: skip {name}: {exc}", flush=True)
 
-    def stop_one(atype: int) -> None:
-        nonlocal rot_sensor, rot_sid
-        entry = running_sensors.pop(atype, None)
-        if not entry:
-            return
-        name, sid, s, _method, mode, _interval_ms = entry
-        try:
-            s.stop(dbus.Int32(sid))
-            sm.releaseSensor(name, dbus.Int32(sid), pid)
-        except Exception:
-            pass
-        if mode == "compass" and rot_sensor is not None and rot_sid >= 0:
+    def stop_state(state: dict) -> None:
+        dsock = state.get("sock")
+        if dsock is not None:
             try:
-                rot_sensor.stop(dbus.Int32(rot_sid))
-                sm.releaseSensor("rotationsensor", dbus.Int32(rot_sid), pid)
+                sel.unregister(dsock)
             except Exception:
                 pass
-            rot_sensor = None
-            rot_sid = -1
+            try:
+                dsock.close()
+            except Exception:
+                pass
+            state["sock"] = None
+        try:
+            state["proxy"].stop(dbus.Int32(state["sid"]))
+            sm.releaseSensor(state["name"], dbus.Int32(state["sid"]), pid)
+        except Exception:
+            pass
+
+    def stop_one(atype: int) -> None:
+        nonlocal rot_state
+        state = running_sensors.pop(atype, None)
+        if not state:
+            return
+        stop_state(state)
+        if state["mode"] == "compass" and rot_state is not None:
+            stop_state(rot_state)
+            rot_state = None
+
+    def poll_dbus_fallback(state: dict, now_mono: float) -> None:
+        if now_mono < state["next_poll"]:
+            return
+        state["next_poll"] = now_mono + (state["interval_ms"] / 1000.0)
+        try:
+            val = getattr(state["proxy"], state["method"])()
+            if not val:
+                return
+            ts_us = int(val[0])
+            if ts_us == state["last_ts"]:
+                return
+            state["last_ts"] = ts_us
+            mode = state["mode"]
+            flags = 0
+            if mode == "scalar" and len(val) >= 2:
+                send_pkt(ts_us, state["atype"], float(val[1]), 0.0, 0.0, 0)
+            elif mode == "accel" and len(val) >= 4:
+                send_pkt(ts_us, state["atype"], float(val[1]) * _MG_TO_MS2, float(val[2]) * _MG_TO_MS2, float(val[3]) * _MG_TO_MS2, 0)
+            elif mode == "gyro" and len(val) >= 4:
+                send_pkt(ts_us, state["atype"], float(val[1]) * _MDPS_TO_RADS, float(val[2]) * _MDPS_TO_RADS, float(val[3]) * _MDPS_TO_RADS, 0)
+            elif mode == "mag" and len(val) >= 5:
+                flags = max(0, min(3, int(val[1])))
+                send_pkt(ts_us, state["atype"], float(val[2]) / 1000.0, float(val[3]) / 1000.0, float(val[4]) / 1000.0, flags)
+            elif mode == "compass" and len(val) >= 5:
+                flags = max(0, min(3, int(val[4])))
+                send_pkt(ts_us, state["atype"], float(val[1]), last_rot_yz[0], last_rot_yz[1], flags)
+        except Exception:
+            pass
 
     running = True
 
@@ -226,104 +323,54 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
-    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    last_raw_ts: dict[str, int] = {}
-    last_change_mono: dict[str, float] = {}
-    last_kick_mono: dict[str, float] = {}
-    next_poll_mono: dict[int, float] = {}
     last_mask_mono = 0.0
-    mask = 0
     try:
         while running:
             now_mono = time.monotonic()
             if (now_mono - last_mask_mono) >= 0.25:
                 mask = read_active_mask()
                 last_mask_mono = now_mono
-                # Sync running sensorfw sessions strictly to Android's active bitmask.
                 for atype in specs_by_type:
                     want = bool(mask & (1 << atype))
                     if want and atype not in running_sensors:
                         start_one(atype)
-                        last_change_mono[specs_by_type[atype][0]] = now_mono
-                        next_poll_mono[atype] = now_mono
                     elif not want and atype in running_sensors:
                         stop_one(atype)
-                        next_poll_mono.pop(atype, None)
 
             if not running_sensors:
                 time.sleep(0.25)
                 continue
 
-            for atype, (name, sid, s, method, mode, interval_ms) in list(running_sensors.items()):
-                if now_mono < next_poll_mono.get(atype, 0.0):
-                    continue
-                next_poll_mono[atype] = now_mono + (interval_ms / 1000.0)
-                try:
-                    val = getattr(s, method)()
-                    if not val:
-                        continue
-                    raw_ts = int(val[0])
-                    if raw_ts == last_raw_ts.get(name):
-                        if mode in ("gyro", "mag", "compass"):
-                            if (now_mono - last_change_mono.get(name, 0.0) >= 3.0
-                                    and now_mono - last_kick_mono.get(name, 0.0) >= 5.0):
-                                last_kick_mono[name] = now_mono
-                                try:
-                                    s.stop(dbus.Int32(sid))
-                                    _start_sensor(s, sid, interval_ms)
-                                except Exception:
-                                    pass
-                        continue
-                    last_raw_ts[name] = raw_ts
-                    last_change_mono[name] = now_mono
-                    ts = raw_ts * 1000
-                    flags = 0
-                    if mode == "accel" and len(val) >= 4:
-                        x = float(val[1]) * _MG_TO_MS2
-                        y = float(val[2]) * _MG_TO_MS2
-                        z = float(val[3]) * _MG_TO_MS2
-                    elif mode == "gyro" and len(val) >= 4:
-                        x = float(val[1]) * _MDPS_TO_RADS
-                        y = float(val[2]) * _MDPS_TO_RADS
-                        z = float(val[3]) * _MDPS_TO_RADS
-                    elif mode == "mag" and len(val) >= 5:
-                        flags = max(0, min(3, int(val[1])))
-                        x = float(val[2]) / 1000.0
-                        y = float(val[3]) / 1000.0
-                        z = float(val[4]) / 1000.0
-                    elif mode == "compass" and len(val) >= 5:
-                        x = float(val[1])
-                        flags = max(0, min(3, int(val[4])))
-                        y, z = 0.0, 0.0
-                        if rot_sensor is not None:
-                            try:
-                                rval = rot_sensor.rotation()
-                                if len(rval) >= 4:
-                                    y = float(rval[1])
-                                    z = float(rval[2])
-                            except Exception:
-                                pass
-                    elif mode == "scalar" and len(val) >= 2:
-                        x, y, z = float(val[1]), 0.0, 0.0
-                    else:
-                        continue
-                    pkt = struct.pack("<qifffI", ts, atype, x, y, z, flags)
-                    try:
-                        tx.sendto(pkt, sock_path)
-                    except OSError:
-                        pass
-                except Exception:
-                    continue
-            wake_in = min(
-                max(0.01, next_poll_mono.get(t, now_mono + 0.05) - time.monotonic())
-                for t in running_sensors
-            )
-            time.sleep(min(0.25, wake_in))
+            # Poll only non-socket sensors (ALS/prox, or fallback if sensord.sock unavailable)
+            timeout = max(0.02, 0.25 - (time.monotonic() - last_mask_mono))
+            for state in list(running_sensors.values()):
+                if state["sock"] is None:
+                    poll_dbus_fallback(state, time.monotonic())
+                    rem = max(0.02, state["next_poll"] - time.monotonic())
+                    if rem < timeout:
+                        timeout = rem
+
+            if sel.get_map():
+                events = sel.select(timeout=timeout)
+                for key, _ in events:
+                    st = key.data
+                    if not drain_socket(st):
+                        try:
+                            sel.unregister(st["sock"])
+                            st["sock"].close()
+                        except Exception:
+                            pass
+                        st["sock"] = None
+            else:
+                time.sleep(timeout)
     except KeyboardInterrupt:
         pass
     finally:
         for atype in list(running_sensors.keys()):
             stop_one(atype)
+        if rot_state is not None:
+            stop_state(rot_state)
+        sel.close()
         tx.close()
     return 0
 
