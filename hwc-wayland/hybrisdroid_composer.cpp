@@ -82,16 +82,6 @@ struct __attribute__((packed)) InputPacket {
     float y;
 };
 
-static void waitAndCloseFence(int32_t fd) {
-    if (fd < 0) return;
-    struct pollfd pfd{fd, POLLIN, 0};
-    int ret;
-    do {
-        ret = ::poll(&pfd, 1, 100 /* ms max */);
-    } while (ret < 0 && errno == EINTR);
-    ::close(fd);
-}
-
 class HybrisDroidComposerHal final : public ComposerHal {
    public:
     HybrisDroidComposerHal() {

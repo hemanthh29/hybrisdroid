@@ -18,23 +18,38 @@ import sys
 import time
 
 WPA_DIR = "/run/wpa_supplicant"
-IFACE = "wlan0"
+DEFAULT_IFACE = "wlan0"
 OUT_PATH = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_wifi.json"
 INTERVAL_SEC = 10.0
+MAX_STALE_SEC = 30.0
 
 
-def _run_wpa(*args: str) -> str:
+def detect_iface() -> str:
+    try:
+        entries = sorted(os.listdir(WPA_DIR))
+        for name in entries:
+            if not name.startswith(".") and (name.startswith("wl") or name.startswith("wifi")):
+                return name
+        for name in entries:
+            if not name.startswith("."):
+                return name
+    except OSError:
+        pass
+    return DEFAULT_IFACE
+
+
+def _run_wpa(iface: str, *args: str) -> str:
     try:
         return subprocess.check_output(
-            ["wpa_cli", "-p", WPA_DIR, "-i", IFACE, *args],
+            ["wpa_cli", "-p", WPA_DIR, "-i", iface, *args],
             text=True, stderr=subprocess.DEVNULL, timeout=4,
         )
     except Exception:
         return ""
 
 
-def read_status() -> dict:
-    raw = _run_wpa("status")
+def read_status(iface: str) -> dict:
+    raw = _run_wpa(iface, "status")
     info: dict[str, str | int] = {}
     for line in raw.splitlines():
         if "=" not in line:
@@ -50,8 +65,8 @@ def read_status() -> dict:
     return info
 
 
-def read_scan_results() -> list[dict]:
-    raw = _run_wpa("scan_results")
+def read_scan_results(iface: str) -> list[dict]:
+    raw = _run_wpa(iface, "scan_results")
     results: list[dict] = []
     for line in raw.splitlines()[1:]:
         parts = line.split("\t")
@@ -78,55 +93,72 @@ def read_scan_results() -> list[dict]:
     return results
 
 
+def _default_route_dev() -> str:
+    """Read default route interface from /proc/net/route without forking."""
+    try:
+        best_metric = None
+        best_dev = ""
+        with open("/proc/net/route", "r", encoding="utf-8") as f:
+            next(f, None)
+            for line in f:
+                parts = line.split()
+                if len(parts) < 8:
+                    continue
+                iface, dest, _, flags, _, _, metric = parts[:7]
+                if dest != "00000000":
+                    continue
+                try:
+                    fl = int(flags, 16)
+                    m = int(metric)
+                except ValueError:
+                    continue
+                if not (fl & 0x1):  # RTF_UP
+                    continue
+                if best_metric is None or m < best_metric:
+                    best_metric = m
+                    best_dev = iface
+        return best_dev
+    except OSError:
+        return ""
+
+
 def read_active_transport() -> dict:
     """Detect Sailfish's active default-route transport: wifi, cellular, or ethernet."""
     transport = "ethernet"
-    dev = ""
+    dev = _default_route_dev()
     carrier = ""
-    try:
-        route = subprocess.check_output(
-            ["ip", "route", "show", "default"],
-            text=True, stderr=subprocess.DEVNULL, timeout=3,
-        )
-        for line in route.splitlines():
-            parts = line.split()
-            if "dev" in parts:
-                idx = parts.index("dev")
-                if idx + 1 < len(parts):
-                    dev = parts[idx + 1]
-                    break
-    except Exception:
-        pass
     if dev.startswith("wlan") or dev.startswith("wl"):
         transport = "wifi"
     elif dev.startswith(("rmnet", "ccmni", "wwan", "pdp", "rmnet_data")):
         transport = "cellular"
-    try:
-        svcs = subprocess.check_output(
-            ["connmanctl", "services"],
-            text=True, stderr=subprocess.DEVNULL, timeout=3,
-        )
-        for line in svcs.splitlines():
-            if "cellular_" in line and (line.startswith("*AO") or line.startswith("*O") or line.startswith("*A")):
-                carrier = line[4:].split("cellular_")[0].strip()
-                if not dev:
-                    transport = "cellular"
-                break
-    except Exception:
-        pass
+    if transport == "cellular" or not dev:
+        try:
+            svcs = subprocess.check_output(
+                ["connmanctl", "services"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            for line in svcs.splitlines():
+                if "cellular_" in line and (line.startswith("*AO") or line.startswith("*O") or line.startswith("*A")):
+                    carrier = line[4:].split("cellular_")[0].strip()
+                    if not dev:
+                        transport = "cellular"
+                    break
+        except Exception:
+            pass
     return {"transport": transport, "dev": dev, "carrier": carrier}
 
 
 def build_snapshot() -> dict:
+    iface = detect_iface()
     active = read_active_transport()
     return {
         "timestamp": int(time.time()),
-        "iface": IFACE,
+        "iface": iface,
         "transport": active["transport"],
         "dev": active["dev"],
         "carrier": active["carrier"],
-        "connected": read_status(),
-        "networks": read_scan_results(),
+        "connected": read_status(iface) if os.path.exists(os.path.join(WPA_DIR, iface)) else {},
+        "networks": read_scan_results(iface) if os.path.exists(os.path.join(WPA_DIR, iface)) else [],
     }
 
 
@@ -159,16 +191,19 @@ def main() -> int:
         return 0
     if mode == "daemon":
         last_key = ""
+        last_write = 0.0
         print(f"hybrisdroid-wifi-scan: daemon started -> {OUT_PATH}", flush=True)
         while True:
             snap = build_snapshot()
+            now = time.monotonic()
             key = json.dumps(
-                (snap["transport"], snap["carrier"], snap["connected"], [(n["bssid"], n["rssi"]) for n in snap["networks"]]),
+                (snap["transport"], snap["dev"], snap["carrier"], snap["connected"], [(n["bssid"], n["rssi"]) for n in snap["networks"]]),
                 separators=(",", ":"),
             )
-            if key != last_key:
+            if key != last_key or (now - last_write) >= MAX_STALE_SEC:
                 write_snapshot(snap)
                 last_key = key
+                last_write = now
             time.sleep(INTERVAL_SEC)
     print("Usage: hybrisdroid-wifi-scan [status|scan|daemon]", file=sys.stderr)
     return 1

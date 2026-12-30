@@ -279,4 +279,56 @@ lxc.mount.entry = tmpfs dev/socket tmpfs nosuid,nodev,mode=0755,create=dir 0 0
 lxc.mount.entry = tmpfs dev/__properties__ tmpfs nosuid,nodev,mode=0755,create=dir 0 0
 EOF
 
+# Optional per-device quirk: strip unsupported HW codecs from container-only
+# copies of /vendor/etc/media_codecs*.xml (configured via DISABLED_HW_CODECS
+# in profiles/<device>.conf; zero host partition writes).
+if [ -n "${DISABLED_HW_CODECS:-}" ] && [ -d /vendor/etc ]; then
+    CODEC_OVL="$OVL_DIR/media_codecs"
+    rm -rf "$CODEC_OVL"
+    mkdir -p "$CODEC_OVL"
+    python3 - "$DISABLED_HW_CODECS" "$CODEC_OVL" "$LXC_DIR/config" <<'PY'
+import glob, os, re, sys
+
+disabled = {c.strip() for c in sys.argv[1].split(",") if c.strip()}
+out_dir, cfg_path = sys.argv[2], sys.argv[3]
+if not disabled:
+    raise SystemExit(0)
+
+block_re = re.compile(
+    r'([ \t]*<MediaCodec\b[^>]*\bname="([^"]+)"[^>]*(?:/>|>.*?</MediaCodec>)[ \t]*\n?)',
+    re.DOTALL,
+)
+mounts = []
+for src in sorted(glob.glob("/vendor/etc/media_codecs*.xml")):
+    try:
+        with open(src, "r", encoding="utf-8") as f:
+            txt = f.read()
+    except OSError:
+        continue
+    removed = 0
+    def _sub(m):
+        nonlocal removed
+        if m.group(2) in disabled:
+            removed += 1
+            return ""
+        return m.group(1)
+    new_txt = block_re.sub(_sub, txt)
+    if removed:
+        base = os.path.basename(src)
+        dst = os.path.join(out_dir, base)
+        with open(dst, "w", encoding="utf-8") as f:
+            f.write(new_txt)
+        os.chmod(dst, 0o644)
+        mounts.append(
+            f"lxc.mount.entry = {dst} vendor/etc/{base} none bind,ro,create=file,optional 0 0\n"
+        )
+        print(f"hybrisdroid-setup: masked {removed} codec(s) in {base}")
+
+if mounts:
+    with open(cfg_path, "a", encoding="utf-8") as f:
+        f.write("\n# Device-profile disabled HW codecs (auto-generated)\n")
+        f.writelines(mounts)
+PY
+fi
+
 echo "hybrisdroid-setup: generated $LXC_DIR/config"
