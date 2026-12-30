@@ -369,39 +369,42 @@ def main() -> int:
         bufsize=1,
     )
     last_pkg = ""
-    card_paused = False
+    card_asleep = False
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
             if FOCUS_LOST_RE.search(line):
-                if card_paused:
+                if card_asleep:
                     continue
-                card_paused = True
+                card_asleep = True
                 cur = active_app_state["pkg"] or get_top_pkg()
                 if cur:
                     active_app_state["pkg"] = cur
-                # Freeze the last rendered frame in-composer (zero screencap / zero disk I/O),
-                # then send the app to the headless HOME shim for proper onPause/onStop.
-                subprocess.run([WM_BIN, "freeze"], check=False, timeout=2)
-                subprocess.run(
-                    LXC + ["/system/bin/input", "keyevent", "3"],  # KEYCODE_HOME
-                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
-                )
-                print(f"hybrisdroid-watcher: focus lost ({cur or 'none'}) -> freeze + HOME (onPause/onStop)", flush=True)
-                continue
-            if FOCUS_GAIN_RE.search(line):
-                if not card_paused:
-                    continue
-                card_paused = False
-                cur = active_app_state["pkg"]
-                if cur and _mce_get("get_display_status", "on") == "on" and _mce_get("get_tklock_mode", "unlocked") == "unlocked":
-                    # Bring the paused task back to the foreground and unfreeze the live surface.
+                    subprocess.run([WM_BIN, "freeze"], check=False, timeout=2)
                     subprocess.run(
-                        LXC + ["/system/bin/am", "start", "--activity-reorder-to-front", "-p", cur],
+                        LXC + ["/system/bin/screencap", SNAP_PATH],
                         check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                     )
-                    subprocess.run([WM_BIN, "raise", cur, cur], check=False, timeout=2)
-                    print(f"hybrisdroid-watcher: focus gained ({cur}) -> resume + raise", flush=True)
+                    subprocess.run([WM_BIN, "snapshot", cur, SNAP_PATH], check=False, timeout=3)
+                subprocess.run(
+                    LXC + ["/system/bin/input", "keyevent", "223"],  # KEYCODE_SLEEP (triggers onPause/onStop)
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                )
+                print(f"hybrisdroid-watcher: focus lost ({cur or 'none'}) -> freeze + snapshot + KEYCODE_SLEEP", flush=True)
+                continue
+            if FOCUS_GAIN_RE.search(line):
+                if not card_asleep:
+                    continue
+                card_asleep = False
+                if _mce_get("get_display_status", "on") == "on" and _mce_get("get_tklock_mode", "unlocked") == "unlocked":
+                    subprocess.run(
+                        LXC + ["/system/bin/input", "keyevent", "224"],  # KEYCODE_WAKEUP
+                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                    )
+                    cur = active_app_state["pkg"]
+                    if cur:
+                        subprocess.run([WM_BIN, "raise", cur, cur], check=False, timeout=2)
+                    print(f"hybrisdroid-watcher: focus gained ({cur or 'none'}) -> KEYCODE_WAKEUP + raise", flush=True)
                 continue
             if HOME_RE.search(line):
                 print("hybrisdroid-watcher: Android HOME -> hiding active card to return to Sailfish", flush=True)
