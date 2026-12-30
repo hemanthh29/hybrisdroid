@@ -305,15 +305,14 @@ for src in sorted(glob.glob("/vendor/etc/media_codecs*.xml")):
             txt = f.read()
     except OSError:
         continue
-    removed = 0
+    removed = [0]
     def _sub(m):
-        nonlocal removed
         if m.group(2) in disabled:
-            removed += 1
+            removed[0] += 1
             return ""
         return m.group(1)
     new_txt = block_re.sub(_sub, txt)
-    if removed:
+    if removed[0]:
         base = os.path.basename(src)
         dst = os.path.join(out_dir, base)
         with open(dst, "w", encoding="utf-8") as f:
@@ -322,7 +321,7 @@ for src in sorted(glob.glob("/vendor/etc/media_codecs*.xml")):
         mounts.append(
             f"lxc.mount.entry = {dst} vendor/etc/{base} none bind,ro,create=file,optional 0 0\n"
         )
-        print(f"hybrisdroid-setup: masked {removed} codec(s) in {base}")
+        print(f"hybrisdroid-setup: masked {removed[0]} codec(s) in {base}")
 
 if mounts:
     with open(cfg_path, "a", encoding="utf-8") as f:
