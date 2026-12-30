@@ -242,6 +242,12 @@ service hybrisdroid_cameraserver /system/bin/cameraserver
     group audio camera input drmrpc
     disabled
 
+service hybrisdroid_idmap2d /system/bin/idmap2d
+    class core
+    user system
+    group system
+    disabled
+
 service hybrisdroid_hidl_memory /system/system_ext/bin/hw/android.hidl.allocator@1.0-service
     class core
     user system
