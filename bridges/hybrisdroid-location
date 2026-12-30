@@ -145,6 +145,7 @@ def main() -> int:
         active: list[tuple[str, object, object]] = []
         print("hybrisdroid-location: daemon started (Sailfish Geoclue -> Android gps)", flush=True)
         last: tuple[float, float] | None = None
+        last_hacc = float("inf")
         while True:
             if not active:
                 for dest, path in PROVIDERS:
@@ -164,15 +165,16 @@ def main() -> int:
                     best = (name, f)
             if best:
                 name, fix = best
-                key = (round(fix[0], 5), round(fix[1], 5))
-                if key != last:
+                key = (round(fix[0], 6), round(fix[1], 6))
+                if key != last or fix[3] < last_hacc - 2.0:
                     push_android_fix(*fix)
                     last = key
+                    last_hacc = fix[3]
                     print(
-                        f"hybrisdroid-location: {name} fix {fix[0]:.5f},{fix[1]:.5f} (hAcc={fix[3]:.0f}m)",
+                        f"hybrisdroid-location: {name} fix {fix[0]:.6f},{fix[1]:.6f} (hAcc={fix[3]:.1f}m)",
                         flush=True,
                     )
-            time.sleep(5.0)
+            time.sleep(2.0)
 
     print("Usage: hybrisdroid-location [once|daemon]", file=sys.stderr)
     return 1
