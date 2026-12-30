@@ -194,6 +194,9 @@ done
 if [ -x "/home/.hybrisdroid/bin/hybrisdroid-location" ] && ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-location daemon" >/dev/null 2>&1; then
     nohup /home/.hybrisdroid/bin/hybrisdroid-location daemon >/tmp/hybrisdroid-location.log 2>&1 </dev/null &
 fi
+if [ -x "/home/.hybrisdroid/bin/hybrisdroid-wifi-scan" ] && ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon" >/dev/null 2>&1; then
+    nohup /home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon >/tmp/hybrisdroid-wifi-scan.log 2>&1 </dev/null &
+fi
 
 # Sync runtime Sailfish prefs (timezone broadcast, 12h/24h format, dark/light theme) once booted
 (

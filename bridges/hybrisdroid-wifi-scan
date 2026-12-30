@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Read-only Sailfish OS wpa_supplicant -> HybrisDroid Wi-Fi scan bridge.
+
+Queries Sailfish's active /run/wpa_supplicant/wlan0 control socket via `wpa_cli`
+without modifying or disconnecting Sailfish Wi-Fi, and writes the live connected
+AP plus nearby BSSID/freq/RSSI/flags/SSID scan results atomically to:
+  /home/.hybrisdroid/data/local/tmp/hybrisdroid_wifi.json
+
+Usage:
+  hybrisdroid-wifi-scan status   # print connected AP & scan summary
+  hybrisdroid-wifi-scan scan     # write snapshot once and print JSON path
+  hybrisdroid-wifi-scan daemon   # refresh snapshot periodically
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+WPA_DIR = "/run/wpa_supplicant"
+IFACE = "wlan0"
+OUT_PATH = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_wifi.json"
+INTERVAL_SEC = 10.0
+
+
+def _run_wpa(*args: str) -> str:
+    try:
+        return subprocess.check_output(
+            ["wpa_cli", "-p", WPA_DIR, "-i", IFACE, *args],
+            text=True, stderr=subprocess.DEVNULL, timeout=4,
+        )
+    except Exception:
+        return ""
+
+
+def read_status() -> dict:
+    raw = _run_wpa("status")
+    info: dict[str, str | int] = {}
+    for line in raw.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k in ("bssid", "ssid", "wpa_state", "ip_address"):
+            info[k] = v.strip()
+        elif k == "freq":
+            try:
+                info["freq"] = int(v.strip())
+            except ValueError:
+                pass
+    return info
+
+
+def read_scan_results() -> list[dict]:
+    raw = _run_wpa("scan_results")
+    results: list[dict] = []
+    for line in raw.splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) < 4:
+            continue
+        bssid = parts[0].strip()
+        try:
+            freq = int(parts[1].strip())
+            rssi = int(parts[2].strip())
+        except ValueError:
+            continue
+        flags = parts[3].strip()
+        ssid = parts[4].strip() if len(parts) >= 5 else ""
+        if not bssid:
+            continue
+        results.append({
+            "bssid": bssid,
+            "freq": freq,
+            "rssi": rssi,
+            "flags": flags,
+            "ssid": ssid,
+        })
+    results.sort(key=lambda r: r["rssi"], reverse=True)
+    return results
+
+
+def build_snapshot() -> dict:
+    return {
+        "timestamp": int(time.time()),
+        "iface": IFACE,
+        "connected": read_status(),
+        "networks": read_scan_results(),
+    }
+
+
+def write_snapshot(snap: dict) -> None:
+    os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
+    tmp = f"{OUT_PATH}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(snap, f, separators=(",", ":"))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, OUT_PATH)
+
+
+def main() -> int:
+    mode = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if mode == "status":
+        snap = build_snapshot()
+        c = snap["connected"]
+        print(
+            f"connected={c.get('ssid', '—')} ({c.get('bssid', '—')}, "
+            f"{c.get('freq', 0)} MHz, {c.get('wpa_state', 'DISCONNECTED')}) "
+            f"nearby={len(snap['networks'])}"
+        )
+        return 0
+    if mode == "scan":
+        snap = build_snapshot()
+        write_snapshot(snap)
+        print(f"hybrisdroid-wifi-scan: wrote {len(snap['networks'])} networks -> {OUT_PATH}")
+        return 0
+    if mode == "daemon":
+        last_key = ""
+        print(f"hybrisdroid-wifi-scan: daemon started -> {OUT_PATH}", flush=True)
+        while True:
+            snap = build_snapshot()
+            key = json.dumps(
+                (snap["connected"], [(n["bssid"], n["rssi"]) for n in snap["networks"]]),
+                separators=(",", ":"),
+            )
+            if key != last_key:
+                write_snapshot(snap)
+                last_key = key
+            time.sleep(INTERVAL_SEC)
+    print("Usage: hybrisdroid-wifi-scan [status|scan|daemon]", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
