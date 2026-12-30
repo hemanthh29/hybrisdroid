@@ -185,9 +185,9 @@ for adpid in $(pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-audio-daemon" 2>/dev
     fi
 done
 
-# Start lightweight host bridges cleanly (idempotent) with private log dir
+# Start lightweight host bridges cleanly (idempotent) with private log files
 mkdir -p /run/hybrisdroid
-chmod 700 /run/hybrisdroid
+chmod 755 /run/hybrisdroid
 for daemon in hybrisdroid-audio hybrisdroid-haptics hybrisdroid-notif hybrisdroid-rotation hybrisdroid-sensors-feed hybrisdroid-clipboard-sync hybrisdroid-net hybrisdroid-watcher; do
     if [ -x "/home/.hybrisdroid/bin/$daemon" ] && ! pgrep -f "/home/.hybrisdroid/bin/$daemon(\$| )" >/dev/null 2>&1; then
         (umask 077; nohup "/home/.hybrisdroid/bin/$daemon" >"/run/hybrisdroid/${daemon}.log" 2>&1 </dev/null &)
