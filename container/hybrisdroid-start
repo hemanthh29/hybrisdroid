@@ -214,6 +214,13 @@ fi
     if [ "$HOST_FMT24" = "12" ] || [ "$HOST_FMT24" = "24" ]; then
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/settings put system time_12_24 "$HOST_FMT24" >/dev/null 2>&1 || true
     fi
+    lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/settings put global mobile_data 1 >/dev/null 2>&1 || true
+    for perm in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION; do
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/pm grant com.google.android.gms "android.permission.$perm" >/dev/null 2>&1 || true
+    done
+    for op in COARSE_LOCATION FINE_LOCATION MONITOR_LOCATION MONITOR_HIGH_POWER_LOCATION; do
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/appops set com.google.android.gms "$op" allow >/dev/null 2>&1 || true
+    done
     HOST_SCHEME="$(su - defaultuser -c 'dconf read /desktop/jolla/theme/color_scheme' 2>/dev/null | tr -d " " || true)"
     if [ "$HOST_SCHEME" = "0" ]; then
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/cmd uimode night yes >/dev/null 2>&1 || true
