@@ -15,18 +15,98 @@ Instead of downloading a duplicate `system.img`/`vendor.img` or running an Andro
 - **Live footprint:** `~324–412 MiB` bare container RAM (`~902 MiB` with NikGapps Core + Play Store + WhatsApp), `~4.7 GiB` RAM available on host, `6–7s` cold boot, load average `~0.05` idle, `0` crashes
 - **Measured runtime:** Adreno 619 GLES 3.2, dynamic `60 ↔ 120 Hz` refresh rate (`60.00 Hz` idle / `120.00 Hz` active), `99.984%` `wl_buffer` dma-buf inode cache hit rate (`18,788` hits / `3` misses), `16/16` security audit PASS
 
-## Architecture & Layout
-- `container/` — LXC config, `hybrisdroid.seccomp`, isolated `binderfs` helper (`puddlejumper`), minimal headless `init.rc` (including `idmap2d` and `0`-device `hybrisdroid_cameraserver`), `hybrisdroid-setup` (profile-driven `DISABLED_HW_CODECS` / `DISABLED_SW_CODECS` codec masking + `dconf` cutout auto-detect), `hybrisdroid-start` (`umask 022`, mirrored vendor media variant props, optional read-only `/product` `overlayfs` for NikGapps/microG), `hybrisdroid-optimize` (auto DPI from `dconf` + `speed-profile` ART dexopt), `hybrisdroid-uninstall`
-- `hwc-wayland/` — Zero-dependency Android 14 `IComposer@2.1` → `android_wlegl v2` + `wl_shell v1` + `qt_surface_extension v1` Wayland wire client, dma-buf inode `wl_buffer` LRU cache (8 entries), `acquireFence` → `outPresentFence` forwarding, and `COMMIT_OK` task-sync gate for clean per-app Recents card switching without patching `SurfaceFlinger`
+## System Architecture
+
+```mermaid
+flowchart TB
+    subgraph HOST["Sailfish OS Host (libhybris)"]
+        LIP["Lipstick Wayland Compositor<br/>(/run/display/wayland-0)"]
+        PA["PulseAudio<br/>(/run/user/100000/pulse/native)"]
+        SFW["sensorfw<br/>(/run/sensord.sock + D-Bus)"]
+        DCONF["dconf / MCE / profiled / ngfd / geoclue"]
+        CONN["wpa_supplicant / ConnMan<br/>(hybrisdroid0 excluded)"]
+        SET["Sailfish Settings Plugin<br/>(hybrisdroid.qml + hybrisdroid-ctld)"]
+        WATCH["hybrisdroid-watcher / wm / notif /<br/>settings-sync / sensors-feed / wifi-scan"]
+    end
+
+    subgraph LXC["Headless LXC Container (isolated binderfs + Seccomp=2)"]
+        INIT["droid-hal-init (PID 1, reduced caps)<br/>hybrisdroid-start (umask 022)"]
+        PARTS["Read-only Host Android Partitions<br/>/system /system_ext /product /vendor /odm /apex<br/>(+ optional overlayfs for NikGapps / microG)"]
+        SF["Stock Unmodified SurfaceFlinger<br/>(60↔120 Hz content detection)"]
+        HWC["hybrisdroid-composer<br/>(IComposer@2.1 → android_wlegl v2)<br/>wl_buffer LRU cache + COMMIT_OK gate"]
+        AUDIO["audio.primary.hybrisdroid<br/>(PulseAudio speaker + mic HAL)"]
+        SENS["hybrisdroid-sensors<br/>(ISensors@1.0, on-demand mask)"]
+        MEDIA["hybrisdroid_c2 (mediacodec, rt 4)<br/>+ 0-device cameraserver + idmap2d"]
+        SEC["keystore2 + hybrisdroid-keymaster<br/>(uid=1017, AES-256-GCM wrapped)"]
+        APPS["Android Apps + hybrisdroid-home.apk<br/>+ HybrisDroidInput + HybrisDroidBackService<br/>+ HybrisDroidStatusBar.apk RRO"]
+    end
+
+    HWC <-->|"android_wlegl v2 + wl_shell v1<br/>qt_surface_extension v1"| LIP
+    AUDIO <-->|"Unix socket"| PA
+    SENS <-->|"Binary push + D-Bus lifecycle"| SFW
+    WATCH <-->|"Zero-polling sync & IPC"| DCONF
+    WATCH <-->|"hybrisdroid-wm / logcat"| HWC
+    WATCH <-->|"AP scan JSON"| CONN
+    SET <-->|"D-Bus (60 / Dynamic / 120 Hz)"| SF
+    APPS --> SF --> HWC
+    INIT --- PARTS
+    INIT --- MEDIA
+    INIT --- SEC
+```
+
+### Key Design Choices
+1. **Reuse host partitions, zero duplicate OS images:** `/system`, `/system_ext`, `/product`, `/vendor`, `/odm`, and `/apex` are bind-mounted read-only from the existing Android install. Optional GApps/microG and RRO overlays layer cleanly via container-only `overlayfs` without touching host partitions.
+2. **Stock unmodified `SurfaceFlinger` (vs Waydroid's patched SF):** HybrisDroid intentionally keeps the host's stock `SurfaceFlinger`. Because stock `IComposerClient@2.1` does not tag buffers with package names and stops submitting buffers for background tasks, `hybrisdroid-composer` keeps each app's last `wl_buffer` attached to its own `wl_surface` and uses a **`COMMIT_OK` task-sync gate** (`800 ms` safety timeout) during Recents switches so wrong-app frames never bleed onto newly tapped cards.
+3. **Zero-copy graphics & dynamic refresh rate:** Buffers stay in dma-buf/gralloc memory end-to-end via `android_wlegl v2`, with an 8-entry LRU `wl_buffer` inode cache keyed by `(st_dev, st_ino, width, height, stride, format)` (`99.984%` hit rate on `luigi`). `SurfaceFlinger` dynamically scales `60 ↔ 120 Hz` (configurable in **Settings → System → HybrisDroid** as `60 Hz` / `Dynamic` / `120 Hz`).
+4. **Event-driven, zero-polling host bridges:**
+   - **Sensors:** D-Bus is used only for session lifecycle; motion/orientation streams (`accel`, `mag`, `gyro`, `compass`, `rotation`) arrive via blocking binary push from `/run/sensord.sock` (`selectors.DefaultSelector()`), with automatic D-Bus fallback. Polling is strictly on-demand via `/data/local/tmp/hybrisdroid_sensors_active`.
+   - **Orientation & Settings:** Two-way `orientationLock` sync and two-way settings sync (brightness `0–100 ↔ 0–255`, auto-brightness, dark/light theme, 12/24h time format) are driven by MCE/`dconf`/`ContentObserver` events with a `1.5s` echo guard.
+5. **Isolated security boundary:**
+   - Separate `binderfs` nodes (`puddlejumper`, `vndpuddlejumper`, `hwpuddlejumper`) prevent collisions with host Android HALs.
+   - Reduced container PID 1 capabilities + `Seccomp=2` (`container/hybrisdroid.seccomp`).
+   - `/dev/kmsg`, `/dev/qseecom`, raw block devices, `/dev/input/event0`, `/dev/video0`, and `/home/defaultuser` are masked/hidden.
+   - `keystore2` and `hybrisdroid-keymaster` run as `uid=1017` (`CapEff=0`) with AES-256-GCM key wrapping (`HDKM1`).
+   - `hybrisdroid-start` enforces `umask 022` so `/dev/__properties__/*` are always `0444` (preventing `zygote64` `SIGSEGV` crashes).
+6. **Non-intrusive Android navigation & display:**
+   - `HybrisDroidStatusBar.apk` static RRO reserves Sailfish's exact top cutout height in portrait (and `28dp` in landscape without black side bars) while zeroing `navigation_bar_*` so apps fill edge-to-edge.
+   - `HybrisDroidBackService` provides a draggable `40dp` translucent `‹` pill using `TYPE_ACCESSIBILITY_OVERLAY` + `GLOBAL_ACTION_BACK` (zero notifications, zero bogus Recents cards, `canRetrieveWindowContent="false"`).
+   - `hybrisdroid-watcher` closes the active Sailfish card when Android returns to `HomeActivity` on root-screen Back.
+
+## Multi-Device Compatibility
+
+~95% of HybrisDroid is device-independent. Every device-specific quirk is kept strictly inside `profiles/<codename>.conf`; all runtime bridges auto-detect host capabilities first and degrade gracefully.
+
+| Subsystem | Runtime Auto-Detection (Preferred) | Profile Fallback / Override | Graceful Degradation |
+|---|---|---|---|
+| **Display size & touch** | `IWindowManager.getBaseDisplaySize(0, Point)` in `HybrisDroidInput` | `LCD_WIDTH`, `LCD_HEIGHT` | Works across arbitrary aspect ratios & orientations (`0°/90°/180°/270°`) |
+| **Display density (DPI)** | Sailfish `dconf /lipstick/screen/primary/physicalDotsPerInch` | `LCD_DENSITY` | Rounds to nearest integer DPI (`390.5 → 391` on `luigi`) |
+| **Cutout & status bar** | Sailfish `dconf /desktop/sailfish/silica/cutouts` (max `y+h` where `y==0`) | `CUTOUT_TOP_PX` (optional) | Flat-bezel devices (`0px`) skip `HybrisDroidStatusBar.apk` automatically |
+| **Hardware/SW codecs** | Mirrors host `ro.media.xml_variant.codecs*`, `vendor.media.target_variant`, `vendor.media.system.build_codename`, `vendor.media.vpp.*` | `DISABLED_HW_CODECS`, `DISABLED_SW_CODECS` | Strips broken SoC codecs into container-only `/vendor/etc/media_codecs*.xml` overlays (zero host writes) |
+| **Sensors** | Reads `/run/sensord.sock` binary push streams | — | Automatic fallback to D-Bus polling if socket is absent |
+| **Wi-Fi positioning** | Auto-detects active iface from `/run/wpa_supplicant` & default route from `/proc/net/route` | — | Preserves last good AP list up to `60s` across transient empty `wpa_cli` windows |
+| **Refresh rate** | Queries `SurfaceFlinger` display modes via `hybrisdroid-ctld` | — | Supports `60 Hz`, `Dynamic` (`60 ↔ 120 Hz`), and `120 Hz` |
+| **Android partitions** | `SLOT_SUFFIX="auto"` | `HOST_ANDROID_MOUNTS` | Reuses device's existing `/system`, `/system_ext`, `/product`, `/vendor`, `/odm`, `/apex` |
+| **Storage & binderfs** | — | `CONTAINER_ROOT`, `BINDER_DEV`, `VNDBINDER_DEV`, `HWBINDER_DEV` | Never collides with host `/dev/binder*` or rootfs |
+| **Networking** | — | `BRIDGE_IF`, `BRIDGE_IP`, `DHCP_RANGE` | ConnMan blacklist prevents host interference with `hybrisdroid0`/`veth` |
+
+### Porting to a New Sailfish OS `libhybris` Device
+1. Copy `profiles/luigi.conf` to `profiles/<codename>.conf` (see `profiles/README.md`).
+2. Adjust only device-specific keys: `DEVICE_CODENAME`, `LCD_WIDTH`/`LCD_HEIGHT`/`LCD_DENSITY`, `GPU_BACKEND` (`hybris-wlegl` | `kgsl-turnip` | `mesa-drm`), and any SoC codec quirks in `DISABLED_HW_CODECS`.
+3. Optionally build a device-matched cutout RRO via `bridges/cutout-overlay/build.sh <portrait_px>` if the device has a top notch/punch-hole.
+4. Run `hybrisdroid-setup` and `hybrisdroid-start` with your new profile.
+
+## Repository Layout
+- `container/` — LXC config, `hybrisdroid.seccomp`, isolated `binderfs` helper, minimal headless `init.rc` (`idmap2d`, `0`-device `hybrisdroid_cameraserver`), `hybrisdroid-setup`, `hybrisdroid-start`, `hybrisdroid-optimize`, `hybrisdroid-uninstall`
+- `hwc-wayland/` — `IComposer@2.1` → `android_wlegl v2` wire client, `wl_buffer` LRU cache, `COMMIT_OK` task-sync gate (`build_composer.sh`)
 - `bridges/`
-  - **Audio & Haptics:** PulseAudio speaker & mic HAL (`audio.primary.hybrisdroid` + `source.primary_input`, tuned `20ms`/`40ms` buffers), `ngfd` haptics (`hybrisdroid-vibrator` + `hybrisdroid-haptics`), `profiled` tone sync
-  - **Sensors & Rotation:** Event-driven `/run/sensord.sock` binary push feed (`hybrisdroid-sensors-feed`, on-demand `sensorfw` polling with D-Bus fallback), native Sailfish Orientation + `accel`/`mag`/`gyro`/`compass`/`rotation`/`als`/`prox`, zero-polling two-way `orientationLock` sync
-  - **Location & Network:** `geoclue` location helper, `hybrisdroid-wifi-scan` (auto-detected iface, `/proc/net/route`, transient-empty protection), `hybrisdroid-netd`, `hybrisdroid-dnsresolver`, ConnMan `hybrisdroid0`/`veth` blacklist
-  - **UI & System Sync:** `hybrisdroid-settings-sync` (zero-polling two-way brightness, auto-brightness, dark/light theme, 12/24h time format), `cutout-overlay/` (`HybrisDroidStatusBar.apk` RRO matching Sailfish cutout height + `0px` navbar), `HybrisDroidInput` (auto-detected display size, preserved Wayland touch timestamps), `HybrisDroidBackService` (draggable `TYPE_ACCESSIBILITY_OVERLAY` Back pill — zero notifications, zero bogus Recents cards), Wayland/`IClipboard` sync
-  - **Apps, Notifications & Calls:** `hybrisdroid-home.apk` (`HOME` shim + `NotifListenerService` + `Telecom` `InCallService`), `hybrisdroid-notif` (instant `PendingIntent` chat deep-link + GSM arbitration), `hybrisdroid-watcher` (auto `/data/app` sync, FCM-safe recents close, root-screen Back card close, `COMMIT_OK` task sync), `hybrisdroid-wm`, `hybrisdroid-install` (`.apk`/`.apkm`/`.xapk`), `hybrisdroid-intents`, `hybrisdroid-app-sync`, `HybrisDroidIcons`
-  - **Storage & Security:** `hybrisdroid-vold` + shared `Files` storage, AES-256-GCM AOSP software Keymaster 4.0, scoped permissive SELinux shim, `hybrisdroid-security-audit`
-- `settings/` — Native Sailfish OS Silica plugin (**Settings → System → HybrisDroid**) with 3-way refresh rate selector (`60 Hz` / `Dynamic` / `120 Hz`), D-Bus-activated `hybrisdroid-ctld`, and `hybrisdroid-installer.desktop` MIME handler
-- `profiles/` — Device-specific GPU/codec/partition profiles (`luigi.conf`) + universal porter schema (`profiles/README.md`)
+  - **Audio & Haptics:** PulseAudio speaker/mic HAL (`20ms`/`40ms` buffers), `ngfd` haptics, `profiled` tone sync
+  - **Sensors & Rotation:** `/run/sensord.sock` push feed (`hybrisdroid-sensors-feed`), `ISensors@1.0`, two-way `orientationLock` sync
+  - **Location & Network:** `geoclue` location helper, `hybrisdroid-wifi-scan`, `hybrisdroid-netd`, `hybrisdroid-dnsresolver`, ConnMan `main.conf.d` blacklist
+  - **UI & Sync:** `hybrisdroid-settings-sync`, `cutout-overlay/` (`HybrisDroidStatusBar.apk`), `HybrisDroidInput`, `HybrisDroidBackService`, Wayland/`IClipboard` sync
+  - **Apps & Notifications:** `hybrisdroid-home.apk` (`HOME` shim + `NotifListenerService` + `Telecom` `InCallService`), `hybrisdroid-notif`, `hybrisdroid-watcher`, `hybrisdroid-wm`, `hybrisdroid-install`, `hybrisdroid-intents`, `hybrisdroid-app-sync`, `HybrisDroidIcons`
+  - **Storage & Security:** `hybrisdroid-vold`, AES-256-GCM AOSP software Keymaster 4.0, scoped SELinux shim, `hybrisdroid-security-audit`
+- `settings/` — Native Sailfish OS Silica plugin (**Settings → System → HybrisDroid**), D-Bus `hybrisdroid-ctld` (`GetRefreshMode`/`SetRefreshMode`), `hybrisdroid-installer.desktop`
+- `profiles/` — Device profiles (`luigi.conf`) + schema (`profiles/README.md`)
 - `rpm/` — Sailfish OS RPM packaging spec (`hybrisdroid.spec`)
 
 ## Status
@@ -36,10 +116,10 @@ Instead of downloading a duplicate `system.img`/`vendor.img` or running an Andro
 - [x] **Chapter 2:** Isolated LXC container foundation *(isolated `binderfs`, `0%` packet loss)*
 - [x] **Chapter 3:** Minimal headless Android 14 boot *(`6–7s` cold boot, `sys.boot_completed=1`, `/dev/kmsg` → `/dev/null`, 7 persistent bloat APKs masked, `umask 022`)*
 - [x] **Chapter 4:** Zero-copy graphics bridge *(Adreno 619 GLES 3.2, `android_wlegl v2`, `wl_buffer` inode cache, dynamic `60 ↔ 120 Hz`, edge-to-edge portrait + landscape)*
-- [x] **Chapter 5:** Per-app Sailfish windows, icons & Settings plugin *(silent headless boot `surface=0`, per-app cards with `COMMIT_OK` switching gate, cutout-aware status bar & `0px` navbar, auto-detected DPI, 3-way refresh rate selector)*
+- [x] **Chapter 5:** Per-app Sailfish windows, icons & Settings plugin *(silent headless boot `surface=0`, per-app cards with `COMMIT_OK` gate, cutout-aware status bar & `0px` navbar, auto-detected DPI, 3-way refresh rate selector)*
 - [x] **Chapter 6:** Essential host bridges *(storage, NAT/DNS, PulseAudio speaker/mic, tones, haptics, `/run/sensord.sock` push sensors, two-way `orientationLock` & settings sync, `geoclue` + Wi-Fi scan, clipboard, WebView)*
-- [x] **Chapter 7:** Security hardening & isolation audit *(**16/16 PASS** — `Seccomp=2` on PID 1, `uid=1017` keymaster/keystore2, AES-256-GCM blob wrapping, `binderfs max=1048576`, cross-app read denial verified, `0` crashes)*
-- [x] **Chapter 8:** App store, `.apk`/`.apkm` MIME handler & NikGapps Core *(container-only read-only `/product` `overlayfs`, Play Store, WhatsApp auto-synced, `HOME` shim, `NotifListenerService`, `Telecom` `InCallService` + GSM arbitration)*
+- [x] **Chapter 7:** Security hardening & isolation audit *(**16/16 PASS** — `Seccomp=2`, `uid=1017` keymaster/keystore2, AES-256-GCM wrapping, `binderfs max=1048576`, cross-app read denial, `0` crashes)*
+- [x] **Chapter 8:** App store, `.apk`/`.apkm` MIME handler & NikGapps Core *(read-only `/product` `overlayfs`, Play Store, WhatsApp auto-synced, `HOME` shim, `NotifListenerService`, `Telecom` `InCallService` + GSM arbitration)*
 - [~] **Chapter 9:** Packaging & universal profile schema *(`rpm/hybrisdroid.spec`, `container/hybrisdroid-uninstall`, `profiles/README.md` ready; RPM build in Sailfish Platform SDK & camera HAL arbitration pending)*
 - [~] **Chapter 10:** Final verification *(live checks passed on `luigi`; pending: full host reboot test & `zypper in`/`rm` RPM test)*
 
