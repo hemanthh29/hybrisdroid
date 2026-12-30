@@ -55,6 +55,16 @@ cat > "$OVL_DIR/gnss_1_0_manifest.xml" <<'XMLEOF'
     </hal>
 </manifest>
 XMLEOF
+cat > "$OVL_DIR/hybrisdroid_default_perms.xml" <<'XMLEOF'
+<?xml version="1.0" encoding="utf-8"?>
+<exceptions>
+    <exception package="com.google.android.gms">
+        <permission name="android.permission.ACCESS_FINE_LOCATION" fixed="false"/>
+        <permission name="android.permission.ACCESS_COARSE_LOCATION" fixed="false"/>
+        <permission name="android.permission.ACCESS_BACKGROUND_LOCATION" fixed="false"/>
+    </exception>
+</exceptions>
+XMLEOF
 # Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
 # Clear ro.frp.pst so PersistentDataBlockService never touches host raw FRP partition
 # Clear *.abilist32 and restrict *.abilist to arm64-v8a so ZygoteProcess and
@@ -185,6 +195,7 @@ lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardwa
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.telephony.ims.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.fingerprint.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.location.gps.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/hybrisdroid_default_perms.xml product/etc/default-permissions/hybrisdroid-gms.xml none bind,ro,create=file,optional 0 0
 # Mask vendor FrameworksResCommon.apk (enables config_enableWifiDisplay=true without wifi.direct)
 lxc.mount.entry = $OVL_DIR/coldboot_done vendor/overlay/FrameworksResCommon.apk none bind,ro,create=file,optional 0 0
 # Mask odm OPlusFrameworksResTarget.apk (removes bare-metal DisplayCutout strip in

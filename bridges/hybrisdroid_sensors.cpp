@@ -14,6 +14,7 @@
 #define LOG_TAG "hybrisdroid-sensors"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -189,6 +190,7 @@ class HybrisDroidSensors final : public ISensors {
             return Result::BAD_VALUE;
         }
         mActive[sensorHandle].store(enabled);
+        mCv.notify_all();
         return Result::OK;
     }
 
@@ -198,7 +200,11 @@ class HybrisDroidSensors final : public ISensors {
             return Void();
         }
         std::unique_lock<std::mutex> lock(mMu);
-        mCv.wait(lock, [this]() { return !mQueue.empty() || mStop.load(); });
+        // Never block an hwbinder thread indefinitely: if system_server restarts
+        // or sensorfw goes idle, timing out prevents exhausting the RPC pool and
+        // causing SystemSensorManager.nativeCreate() Watchdog deadlocks.
+        mCv.wait_for(lock, std::chrono::milliseconds(500),
+                     [this]() { return !mQueue.empty() || mStop.load(); });
         size_t n = std::min(mQueue.size(), static_cast<size_t>(maxCount));
         hidl_vec<Event> out(n);
         for (size_t i = 0; i < n; ++i) {
@@ -249,7 +255,7 @@ class HybrisDroidSensors final : public ISensors {
 }  // namespace
 
 int main() {
-    android::hardware::configureRpcThreadpool(2, true /* callerWillJoin */);
+    android::hardware::configureRpcThreadpool(4, true /* callerWillJoin */);
 
     android::sp<ISensors> sensors = new HybrisDroidSensors();
     if (sensors->registerAsService() != android::NO_ERROR) {

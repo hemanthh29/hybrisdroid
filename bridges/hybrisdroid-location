@@ -171,6 +171,19 @@ def push_android_fix(lat: float, lon: float, alt: float, hacc: float = 100.0) ->
     return ok
 
 
+def _log_fix(name: str, mode_label: str, fix: tuple[float, float, float, float]) -> None:
+    if os.environ.get("HYBRISDROID_DEBUG_LOCATION") == "1":
+        print(
+            f"hybrisdroid-location: {name} {mode_label} {fix[0]:.6f},{fix[1]:.6f} (hAcc={fix[3]:.1f}m)",
+            flush=True,
+        )
+    else:
+        print(
+            f"hybrisdroid-location: {name} {mode_label} (hAcc={fix[3]:.1f}m)",
+            flush=True,
+        )
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "once"
     if mode == "once":
@@ -226,10 +239,7 @@ def main() -> int:
                         last_hacc = fix[3]
                         last_push = now
                         if moved:
-                            print(
-                                f"hybrisdroid-location: {name} native fix {fix[0]:.6f},{fix[1]:.6f} (hAcc={fix[3]:.1f}m)",
-                                flush=True,
-                            )
+                            _log_fix(name, "native fix", fix)
                 elif moved or now - last_push >= 10.0:
                     if get_gnss_sock_path() is not None:
                         native_mode = send_native_gnss_fix(tx, *fix)
@@ -242,10 +252,7 @@ def main() -> int:
                     last_hacc = fix[3]
                     last_push = now
                     if moved:
-                        print(
-                            f"hybrisdroid-location: {name} fix {fix[0]:.6f},{fix[1]:.6f} (hAcc={fix[3]:.1f}m)",
-                            flush=True,
-                        )
+                        _log_fix(name, "fix", fix)
             time.sleep(2.0)
 
     print("Usage: hybrisdroid-location [once|daemon]", file=sys.stderr)

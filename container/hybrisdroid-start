@@ -185,17 +185,19 @@ for adpid in $(pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-audio-daemon" 2>/dev
     fi
 done
 
-# Start lightweight host bridges cleanly (idempotent)
+# Start lightweight host bridges cleanly (idempotent) with private log dir
+mkdir -p /run/hybrisdroid
+chmod 700 /run/hybrisdroid
 for daemon in hybrisdroid-audio hybrisdroid-haptics hybrisdroid-notif hybrisdroid-rotation hybrisdroid-sensors-feed hybrisdroid-clipboard-sync hybrisdroid-net hybrisdroid-watcher; do
     if [ -x "/home/.hybrisdroid/bin/$daemon" ] && ! pgrep -f "/home/.hybrisdroid/bin/$daemon(\$| )" >/dev/null 2>&1; then
-        nohup "/home/.hybrisdroid/bin/$daemon" >"/tmp/${daemon}.log" 2>&1 </dev/null &
+        (umask 077; nohup "/home/.hybrisdroid/bin/$daemon" >"/run/hybrisdroid/${daemon}.log" 2>&1 </dev/null &)
     fi
 done
 if [ -x "/home/.hybrisdroid/bin/hybrisdroid-location" ] && ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-location daemon" >/dev/null 2>&1; then
-    nohup /home/.hybrisdroid/bin/hybrisdroid-location daemon >/tmp/hybrisdroid-location.log 2>&1 </dev/null &
+    (umask 077; nohup /home/.hybrisdroid/bin/hybrisdroid-location daemon >"/run/hybrisdroid/hybrisdroid-location.log" 2>&1 </dev/null &)
 fi
 if [ -x "/home/.hybrisdroid/bin/hybrisdroid-wifi-scan" ] && ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon" >/dev/null 2>&1; then
-    nohup /home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon >/tmp/hybrisdroid-wifi-scan.log 2>&1 </dev/null &
+    (umask 077; nohup /home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon >"/run/hybrisdroid/hybrisdroid-wifi-scan.log" 2>&1 </dev/null &)
 fi
 
 # Grant GMS location appops before NetworkLocationService binds on boot,
@@ -225,9 +227,6 @@ fi
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/settings put system time_12_24 "$HOST_FMT24" >/dev/null 2>&1 || true
     fi
     lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/settings put global mobile_data 1 >/dev/null 2>&1 || true
-    for perm in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION; do
-        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/pm grant com.google.android.gms "android.permission.$perm" >/dev/null 2>&1 || true
-    done
     for op in COARSE_LOCATION FINE_LOCATION MONITOR_LOCATION MONITOR_HIGH_POWER_LOCATION; do
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/appops set com.google.android.gms "$op" allow >/dev/null 2>&1 || true
     done
