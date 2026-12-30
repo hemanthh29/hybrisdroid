@@ -146,6 +146,12 @@ service hybrisdroid_vibrator /data/local/tmp/hybrisdroid-vibrator
     group system
     disabled
 
+service hybrisdroid_wifinl80211 /data/local/tmp/hybrisdroid-wifinl80211
+    class core
+    user root
+    group system wifi
+    disabled
+
 service hybrisdroid_c2 /vendor/bin/hw/vendor.qti.media.c2@1.0-service
     class main
     user root
