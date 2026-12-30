@@ -235,6 +235,12 @@ service hybrisdroid_mediaextractor /system/bin/mediaextractor
     group drmrpc mediadrm
     disabled
 
+service hybrisdroid_cameraserver /system/bin/cameraserver
+    class core
+    user cameraserver
+    group audio camera input drmrpc
+    disabled
+
 service hybrisdroid_hidl_memory /system/system_ext/bin/hw/android.hidl.allocator@1.0-service
     class core
     user system
