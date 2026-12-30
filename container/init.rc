@@ -146,6 +146,18 @@ service hybrisdroid_vibrator /data/local/tmp/hybrisdroid-vibrator
     group system
     disabled
 
+service hybrisdroid_supplicant /data/local/tmp/hybrisdroid-supplicant
+    class core
+    user root
+    group system wifi
+    disabled
+
+service hybrisdroid_wifi_hal /data/local/tmp/hybrisdroid-wifi-hal
+    class core
+    user root
+    group system wifi
+    disabled
+
 service hybrisdroid_wifinl80211 /data/local/tmp/hybrisdroid-wifinl80211
     class core
     user root

@@ -21,6 +21,8 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <time.h>
 #include <vector>
 
 #include <android/net/wifi/nl80211/BnClientInterface.h>
@@ -132,7 +134,10 @@ static std::vector<NativeScanResult> loadScanResults(std::string* outConnBssid =
         r.frequency = static_cast<uint32_t>(jsonExtractInt(item, "freq", 2412));
         int rssi_dbm = jsonExtractInt(item, "rssi", -80);
         r.signal_mbm = rssi_dbm * 100;
-        r.tsf = 1;
+        struct timespec ts{};
+        clock_gettime(CLOCK_BOOTTIME, &ts);
+        r.tsf = static_cast<uint64_t>(ts.tv_sec) * 1000000ULL +
+                static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
         std::string flags = jsonExtractStr(item, "flags");
         r.capability = 0x0401;  // ESS | Short Slot Time
         if (flags.find("WPA") != std::string::npos || flags.find("WEP") != std::string::npos) {
@@ -170,16 +175,27 @@ class HdWifiScannerImpl : public BnWifiScannerImpl {
 
     Status scan(const SingleScanSettings&, bool* out_ok) override {
         *out_ok = true;
-        std::lock_guard<std::mutex> lock(mMu);
-        if (mScanEvent) mScanEvent->OnScanResultReady();
+        scheduleScanReady();
         return Status::ok();
     }
 
     Status scanRequest(const SingleScanSettings&, int32_t* out_status) override {
         *out_status = IWifiScannerImpl::SCAN_STATUS_SUCCESS;
-        std::lock_guard<std::mutex> lock(mMu);
-        if (mScanEvent) mScanEvent->OnScanResultReady();
+        scheduleScanReady();
         return Status::ok();
+    }
+
+    void scheduleScanReady() {
+        sp<IScanEvent> cb;
+        {
+            std::lock_guard<std::mutex> lock(mMu);
+            cb = mScanEvent;
+        }
+        if (!cb) return;
+        std::thread([cb]() {
+            usleep(50000);
+            cb->OnScanResultReady();
+        }).detach();
     }
 
     Status subscribeScanEvents(const sp<IScanEvent>& handler) override {
