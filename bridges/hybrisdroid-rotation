@@ -29,6 +29,25 @@ ORIENT_TO_ANDROID = {
 }
 
 
+LOCK_TO_ANDROID = {
+    "portrait": 0,
+    "portrait-inverted": 2,
+    "landscape": 1,
+    "landscape-inverted": 3,
+}
+
+
+def read_sailfish_orientation_lock() -> str:
+    try:
+        out = subprocess.check_output(
+            ["su", "-", "defaultuser", "-c", "dconf read /lipstick/orientationLock"],
+            text=True, stderr=subprocess.DEVNULL, timeout=2,
+        )
+        return out.strip().strip("'\"")
+    except Exception:
+        return "dynamic"
+
+
 def set_android_rotation(rot: int) -> None:
     subprocess.run(
         LXC + ["/system/bin/settings", "put", "system", "user_rotation", str(rot)],
@@ -60,23 +79,34 @@ def main() -> int:
         "local.OrientationSensor",
     )
     try:
-        osens.setInterval(dbus.Int32(sid), dbus.UInt32(100))
+        osens.setInterval(dbus.Int32(sid), dbus.Int32(100))
     except Exception:
         pass
     osens.start(dbus.Int32(sid))
-    print(f"hybrisdroid-rotation: listening on sensorfw session={sid} (100ms)", flush=True)
+    print(f"hybrisdroid-rotation: listening on sensorfw session={sid} (100ms, respects /lipstick/orientationLock)", flush=True)
 
     last_rot = None
+    last_lock = ""
+    last_lock_check = 0.0
     try:
         while True:
             try:
-                val = osens.orientation()
-                orient = int(val[1]) if len(val) >= 2 else 0
-                rot = ORIENT_TO_ANDROID.get(orient)
+                now = time.monotonic()
+                if now - last_lock_check >= 1.0:
+                    last_lock = read_sailfish_orientation_lock()
+                    last_lock_check = now
+                locked_rot = LOCK_TO_ANDROID.get(last_lock)
+                if locked_rot is not None:
+                    rot = locked_rot
+                else:
+                    val = osens.orientation()
+                    orient = int(val[1]) if len(val) >= 2 else 0
+                    rot = ORIENT_TO_ANDROID.get(orient)
                 if rot is not None and rot != last_rot:
                     set_android_rotation(rot)
                     last_rot = rot
-                    print(f"hybrisdroid-rotation: orient={orient} -> user_rotation={rot}", flush=True)
+                    src = f"lock={last_lock}" if locked_rot is not None else f"dynamic"
+                    print(f"hybrisdroid-rotation: {src} -> user_rotation={rot}", flush=True)
             except Exception as exc:
                 print(f"hybrisdroid-rotation: read error: {exc}", flush=True)
                 time.sleep(2.0)
