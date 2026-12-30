@@ -21,9 +21,10 @@ KEY="$HADK/build/target/product/security/testkey.pk8"
 rm -rf "$WORK"
 mkdir -p "$WORK/classes" "$WORK/dex"
 
-"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$WORK/classes" "$DIR/HomeActivity.java" "$DIR/NotifListenerService.java" "$DIR/HybrisDroidInCallService.java"
+"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$WORK/classes" "$DIR/HomeActivity.java" "$DIR/NotifListenerService.java" "$DIR/HybrisDroidInCallService.java" "$DIR/HybrisDroidBackService.java"
 "$D8" --min-api 26 --lib "$ANDROID_JAR" --output "$WORK/dex" "$WORK/classes/org/hybrisdroid/home/"*.class
-"$AAPT2" link -I "$ANDROID_JAR" --manifest "$DIR/AndroidManifest.xml" -o "$WORK/unsigned.apk"
+"$AAPT2" compile --dir "$DIR/res" -o "$WORK/res.zip"
+"$AAPT2" link -I "$ANDROID_JAR" --manifest "$DIR/AndroidManifest.xml" "$WORK/res.zip" -o "$WORK/unsigned.apk"
 (cd "$WORK/dex" && zip -q "$WORK/unsigned.apk" classes.dex)
 "$ZIPALIGN" -f 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
 "$JAVA" -Djava.library.path="$HADK/out/host/linux-x86/lib64" \

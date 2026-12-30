@@ -60,6 +60,8 @@ $LXC /system/bin/settings put system screen_off_timeout 2147483647 >/dev/null 2>
 $LXC /system/bin/settings put global device_provisioned 1 >/dev/null 2>&1 || true
 $LXC /system/bin/settings put global heads_up_notifications_enabled 0 >/dev/null 2>&1 || true
 $LXC /system/bin/cmd notification allow_listener org.hybrisdroid.home/.NotifListenerService >/dev/null 2>&1 || true
+$LXC /system/bin/settings put secure enabled_accessibility_services org.hybrisdroid.home/.HybrisDroidBackService >/dev/null 2>&1 || true
+$LXC /system/bin/settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
 $LXC /system/bin/cmd role add-role-holder android.app.role.DIALER org.hybrisdroid.home >/dev/null 2>&1 || true
 $LXC /system/bin/settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
 
