@@ -4,11 +4,16 @@ import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.ContentObserver;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -30,7 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class NotifListenerService extends NotificationListenerService {
     private static final String TAG = "HybrisDroidNotif";
+    private static final String SETTINGS_TAG = "HybrisDroidSettings";
     private static final String ACTION_OPEN = "org.hybrisdroid.home.OPEN_NOTIF";
+
+    private ContentObserver accelRotObserver;
 
     private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
     private static final Map<String, PendingIntent> ID_TO_INTENT = new ConcurrentHashMap<>();
@@ -79,11 +87,40 @@ public class NotifListenerService extends NotificationListenerService {
         } else {
             registerReceiver(openReceiver, filter);
         }
+        try {
+            final ContentResolver cr = getContentResolver();
+            accelRotObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    emitRotationSetting(cr);
+                }
+            };
+            cr.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION),
+                    false, accelRotObserver);
+            emitRotationSetting(cr);
+        } catch (Throwable t) {
+            Log.w(SETTINGS_TAG, "failed to register rotation observer: " + t);
+        }
         Log.i(TAG, "READY");
+    }
+
+    private static void emitRotationSetting(ContentResolver cr) {
+        try {
+            int accel = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0);
+            int urot = Settings.System.getInt(cr, Settings.System.USER_ROTATION, 0);
+            Log.i(SETTINGS_TAG, "ACCEL:" + accel + ":" + urot);
+        } catch (Throwable ignored) {}
     }
 
     @Override
     public void onDestroy() {
+        try {
+            if (accelRotObserver != null) {
+                getContentResolver().unregisterContentObserver(accelRotObserver);
+                accelRotObserver = null;
+            }
+        } catch (Throwable ignored) {}
         try {
             unregisterReceiver(openReceiver);
         } catch (Throwable ignored) {}
