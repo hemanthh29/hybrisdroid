@@ -163,6 +163,16 @@ if [ -f /etc/locale.conf ]; then
     [ -n "$HOST_LOCALE" ] && lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop persist.sys.locale "$HOST_LOCALE" || true
 fi
 
+# Mirror host vendor media variant properties so Codec2/MediaCodec loads the
+# exact SoC-specific media_codecs_<variant>.xml instead of generic fallback limits
+# (multi-device safe: reads dynamically from host getprop).
+for mp in ro.media.xml_variant.codecs ro.media.xml_variant.codecs_performance \
+          vendor.media.target_variant vendor.media.system.build_codename \
+          vendor.media.vpp.enable vendor.media.vpp.sr.enable vendor.media.vpp.osie.enable; do
+    val="$(getprop "$mp" 2>/dev/null || true)"
+    [ -n "$val" ] && lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop "$mp" "$val" 2>/dev/null || true
+done
+
 # Start minimal Android 14 runtime helpers needed by system_server
 for svc in apexd memtrack installd suspend power hybrisdroid_health hybrisdroid_lineage_health hybrisdroid_lineage_touch hybrisdroid_vibrator hybrisdroid_sensors hybrisdroid_gnss hybrisdroid_thermal hybrisdroid_gatekeeper hybrisdroid_keymaster hybrisdroid_keystore2 hybrisdroid_vold netd hybrisdroid_dnsresolver hybrisdroid_supplicant hybrisdroid_wifi_hal hybrisdroid_wifinl80211 hybrisdroid_c2 hybrisdroid_omx hybrisdroid_swcodec hybrisdroid_hidl_memory hybrisdroid_mediametrics hybrisdroid_mediaextractor hybrisdroid_media hybrisdroid_cameraserver hybrisdroid_audio audioserver lmkd hybrisdroid_allocator hybrisdroid_composer hybrisdroid_input surfaceflinger; do
     # apexd mounts /apex/com.android.media.swcodec after LXC's early bind-mounts,
