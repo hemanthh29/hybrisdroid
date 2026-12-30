@@ -62,8 +62,11 @@ public final class HybrisDroidInput {
     }
 
     private static final String TAG = "hybrisdroid-input";
-    private static final float PANEL_W = 1080.0f;
-    private static final float PANEL_H = 2400.0f;
+    private float panelW = 1080.0f;
+    private float panelH = 2400.0f;
+    private boolean panelSizeLoaded = false;
+    private long wlTimeBaseMs = -1;
+    private long androidTimeBaseMs = -1;
     private IBinder inputBinder;
     private Object inputManager;
     private Method injectMethod;
@@ -177,6 +180,19 @@ public final class HybrisDroidInput {
                 getRotationMethod = windowManager.getClass().getMethod("getDefaultDisplayRotation");
             }
             Object r = getRotationMethod.invoke(windowManager);
+            if (!panelSizeLoaded && windowManager != null) {
+                try {
+                    android.graphics.Point sz = new android.graphics.Point();
+                    windowManager.getClass().getMethod("getBaseDisplaySize", int.class, android.graphics.Point.class)
+                            .invoke(windowManager, 0, sz);
+                    if (sz.x > 0 && sz.y > 0) {
+                        panelW = sz.x;
+                        panelH = sz.y;
+                        panelSizeLoaded = true;
+                        Log.i(TAG, "panel size -> " + sz.x + "x" + sz.y);
+                    }
+                } catch (Throwable ignored) {}
+            }
             if (r instanceof Integer) {
                 int rot = (Integer) r;
                 if (rot != cachedRotation) {
@@ -214,14 +230,14 @@ public final class HybrisDroidInput {
             switch (rot) {
                 case 1: // ROTATION_90 (top edge on left)
                     pc.x = p.y;
-                    pc.y = PANEL_W - p.x;
+                    pc.y = panelW - p.x;
                     break;
                 case 2: // ROTATION_180 (reverse portrait)
-                    pc.x = PANEL_W - p.x;
-                    pc.y = PANEL_H - p.y;
+                    pc.x = panelW - p.x;
+                    pc.y = panelH - p.y;
                     break;
                 case 3: // ROTATION_270 (top edge on right)
-                    pc.x = PANEL_H - p.y;
+                    pc.x = panelH - p.y;
                     pc.y = p.x;
                     break;
                 default: // ROTATION_0 (portrait)
@@ -245,7 +261,7 @@ public final class HybrisDroidInput {
                 0 /* deviceId */, 0 /* edgeFlags */, InputDevice.SOURCE_TOUCHSCREEN, 0 /* flags */);
         try {
             if (invokeInject(ev, "inject")) {
-                if (++eventCount <= 5 || eventCount % 100 == 0) {
+                if (++eventCount <= 5 || eventCount % 1000 == 0) {
                     Log.i(TAG, "injected #" + eventCount + " action=" + action + " count=" + count);
                 }
             }
@@ -274,8 +290,27 @@ public final class HybrisDroidInput {
         }
     }
 
-    private void handlePacket(int type, int id, float x, float y) {
+    private long mapEventTimeMs(long wlTimeMs, boolean resetBase) {
         long now = SystemClock.uptimeMillis();
+        if (resetBase || wlTimeBaseMs < 0) {
+            wlTimeBaseMs = wlTimeMs;
+            androidTimeBaseMs = now;
+            return now;
+        }
+        long delta = wlTimeMs - wlTimeBaseMs;
+        if (delta < 0 || delta > 10000) {
+            wlTimeBaseMs = wlTimeMs;
+            androidTimeBaseMs = now;
+            return now;
+        }
+        long mapped = androidTimeBaseMs + delta;
+        // Clamp to avoid jumping ahead of uptimeMillis or falling far behind
+        if (mapped > now + 2) mapped = now;
+        if (now - mapped > 250) mapped = now;
+        return mapped;
+    }
+
+    private void handlePacket(int type, int id, long wlTimeMs, float x, float y) {
         switch (type) {
             case TYPE_KEY: {
                 injectKey(id);
@@ -284,12 +319,14 @@ public final class HybrisDroidInput {
             case TYPE_DOWN: {
                 int slot = allocSlot();
                 if (active.isEmpty()) {
-                    downTimeMs = now;
+                    long evTime = mapEventTimeMs(wlTimeMs, true);
+                    downTimeMs = evTime;
                     active.put(id, new Pointer(id, slot, x, y));
-                    inject(MotionEvent.ACTION_DOWN, now, 0);
+                    inject(MotionEvent.ACTION_DOWN, evTime, 0);
                 } else {
+                    long evTime = mapEventTimeMs(wlTimeMs, false);
                     active.put(id, new Pointer(id, slot, x, y));
-                    inject(MotionEvent.ACTION_POINTER_DOWN, now, indexOf(id));
+                    inject(MotionEvent.ACTION_POINTER_DOWN, evTime, indexOf(id));
                 }
                 break;
             }
@@ -298,17 +335,18 @@ public final class HybrisDroidInput {
                 if (p != null) {
                     p.x = x;
                     p.y = y;
-                    inject(MotionEvent.ACTION_MOVE, now, 0);
+                    inject(MotionEvent.ACTION_MOVE, mapEventTimeMs(wlTimeMs, false), 0);
                 }
                 break;
             }
             case TYPE_UP: {
                 int idx = indexOf(id);
                 if (idx >= 0) {
+                    long evTime = mapEventTimeMs(wlTimeMs, false);
                     if (active.size() == 1) {
-                        inject(MotionEvent.ACTION_UP, now, 0);
+                        inject(MotionEvent.ACTION_UP, evTime, 0);
                     } else {
-                        inject(MotionEvent.ACTION_POINTER_UP, now, idx);
+                        inject(MotionEvent.ACTION_POINTER_UP, evTime, idx);
                     }
                     active.remove(id);
                 }
@@ -316,7 +354,7 @@ public final class HybrisDroidInput {
             }
             case TYPE_CANCEL: {
                 if (!active.isEmpty()) {
-                    inject(MotionEvent.ACTION_CANCEL, now, 0);
+                    inject(MotionEvent.ACTION_CANCEL, mapEventTimeMs(wlTimeMs, false), 0);
                     active.clear();
                 }
                 break;
@@ -350,10 +388,10 @@ public final class HybrisDroidInput {
                 buf.position(0);
                 int type = buf.getInt();
                 int id = buf.getInt();
-                buf.getInt(); // time_ms (we use Android uptimeMillis for InputFlinger)
+                long wlTimeMs = Integer.toUnsignedLong(buf.getInt());
                 float x = buf.getFloat();
                 float y = buf.getFloat();
-                bridge.handlePacket(type, id, x, y);
+                bridge.handlePacket(type, id, wlTimeMs, x, y);
             }
         }
     }
