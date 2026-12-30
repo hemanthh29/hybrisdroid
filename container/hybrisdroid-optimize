@@ -63,4 +63,9 @@ $LXC /system/bin/cmd notification allow_listener org.hybrisdroid.home/.NotifList
 $LXC /system/bin/cmd role add-role-holder android.app.role.DIALER org.hybrisdroid.home >/dev/null 2>&1 || true
 $LXC /system/bin/settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
 
-echo "hybrisdroid-optimize: disabled $count bloat packages, density=${DENSITY}"
+# Ensure all installed/updated apps compile with speed-profile (cuts runtime JIT CPU/heat)
+$LXC /system/bin/setprop pm.dexopt.install speed-profile >/dev/null 2>&1 || true
+$LXC /system/bin/setprop pm.dexopt.bg-dexopt speed-profile >/dev/null 2>&1 || true
+nohup $LXC /system/bin/cmd package bg-dexopt-job >/dev/null 2>&1 </dev/null &
+
+echo "hybrisdroid-optimize: disabled $count bloat packages, density=${DENSITY}, dexopt=speed-profile"
