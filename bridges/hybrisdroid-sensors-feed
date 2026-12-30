@@ -74,7 +74,11 @@ def main() -> int:
                     iface,
                 )
                 try:
-                    s.setInterval(dbus.Int32(sid), dbus.UInt32(100))
+                    s.setStandbyOverride(dbus.Int32(sid), dbus.Boolean(True))
+                except Exception:
+                    pass
+                try:
+                    s.setInterval(dbus.Int32(sid), dbus.Int32(50))
                 except Exception:
                     pass
                 s.start(dbus.Int32(sid))
@@ -130,7 +134,7 @@ def main() -> int:
                         pass
                 except Exception:
                     continue
-            time.sleep(0.1)
+            time.sleep(0.05)
     except KeyboardInterrupt:
         pass
     finally:
