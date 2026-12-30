@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 """Sailfish OS sensorfw -> HybrisDroid raw sensor feed daemon.
 
-Reads real accelerometer, gyroscope, ambient light (ALS), and proximity data
-from Sailfish OS `com.nokia.SensorService` over system D-Bus (keeping Sailfish
-sensorfw as the single hardware owner) and forwards compact 32-byte little-endian
-datagrams to the container's /dev/socket/hybrisdroid_sensors socket.
+Event-driven D-Bus bridge subscribing to Sailfish OS `com.nokia.SensorService`
+`dataAvailable` signals (keeping Sailfish sensorfw as the single hardware owner)
+and forwarding compact 28-byte little-endian datagrams to the container's
+/dev/socket/hybrisdroid_sensors socket.
 
 Packet layout (<qifffI = 28 bytes):
-  int64  timestamp_ns (monotonic/sensorfw)
-  int32  sensor_type  (1=ACCEL, 4=GYRO, 5=LIGHT, 8=PROXIMITY)
+  int64  timestamp_ns (monotonic/sensorfw us * 1000)
+  int32  sensor_type  (1=ACCEL, 2=MAG, 4=GYRO, 5=LIGHT, 8=PROXIMITY)
   float  x
   float  y
   float  z
-  uint32 flags (reserved)
+  uint32 flags        (magnetometer calibration level: 0=unreliable, 3=high)
 """
 import math
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -24,8 +25,10 @@ import time
 
 try:
     import dbus
-except ImportError:
-    sys.stderr.write("hybrisdroid-sensors-feed: python3-dbus not installed\n")
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+except ImportError as exc:
+    sys.stderr.write(f"hybrisdroid-sensors-feed: missing dependency: {exc}\n")
     raise SystemExit(1)
 
 LXC_BASE = "/home/.hybrisdroid/lxc"
@@ -33,12 +36,12 @@ LXC_NAME = "hybrisdroid"
 REL_SOCK = "dev/socket/hybrisdroid_sensors"
 
 SENSOR_SPECS = [
-    # (sensorfw plugin, dbus interface, method, Android sensor type, mode)
-    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel"),
-    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag"),
-    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro"),
-    ("alssensor", "local.ALSSensor", "lux", 5, "scalar"),
-    ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar"),
+    # (sensorfw plugin, dbus interface, Android sensor type, mode, interval_ms)
+    ("accelerometersensor", "local.AccelerometerSensor", 1, "accel", 20),
+    ("magnetometersensor", "local.MagnetometerSensor", 2, "mag", 20),
+    ("gyroscopesensor", "local.GyroscopeSensor", 4, "gyro", 20),
+    ("alssensor", "local.ALSSensor", 5, "scalar", 100),
+    ("proximitysensor", "local.ProximitySensor", 8, "scalar", 100),
 ]
 
 _MG_TO_MS2 = 9.80665 / 1000.0
@@ -56,7 +59,9 @@ def get_sock_path() -> str:
 
 
 def main() -> int:
+    DBusGMainLoop(set_as_default=True)
     sock_path = get_sock_path()
+    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     bus = dbus.SystemBus()
     sm = dbus.Interface(
         bus.get_object("com.nokia.SensorService", "/SensorManager"),
@@ -64,26 +69,78 @@ def main() -> int:
     )
     pid = dbus.Int64(os.getpid())
     active = []
-    for name, iface, method, atype, mode in SENSOR_SPECS:
+    last_raw_ts: dict[str, int] = {}
+    last_seen_mono: dict[str, float] = {}
+
+    def make_handler(name: str, atype: int, mode: str):
+        def on_data(val):
+            try:
+                if not val:
+                    return
+                raw_ts = int(val[0])
+                if raw_ts == last_raw_ts.get(name):
+                    return
+                last_raw_ts[name] = raw_ts
+                last_seen_mono[name] = time.monotonic()
+                ts = raw_ts * 1000
+                flags = 0
+                if mode == "accel" and len(val) >= 4:
+                    x = float(val[1]) * _MG_TO_MS2
+                    y = float(val[2]) * _MG_TO_MS2
+                    z = float(val[3]) * _MG_TO_MS2
+                elif mode == "gyro" and len(val) >= 4:
+                    x = float(val[1]) * _MDPS_TO_RADS
+                    y = float(val[2]) * _MDPS_TO_RADS
+                    z = float(val[3]) * _MDPS_TO_RADS
+                elif mode == "mag" and len(val) >= 5:
+                    # luigi's hybrismagnetometeradaptor stays at level=1 even with needs_calibration=0.
+                    flags = 3 if int(val[1]) >= 1 else 0
+                    x = float(val[2]) / 1000.0
+                    y = float(val[3]) / 1000.0
+                    z = float(val[4]) / 1000.0
+                elif mode == "scalar" and len(val) >= 2:
+                    x, y, z = float(val[1]), 0.0, 0.0
+                else:
+                    return
+                pkt = struct.pack("<qifffI", ts, atype, x, y, z, flags)
+                try:
+                    tx.sendto(pkt, sock_path)
+                except OSError:
+                    pass
+            except Exception:
+                pass
+        return on_data
+
+    for name, iface, atype, mode, interval_ms in SENSOR_SPECS:
         try:
             sm.loadPlugin(name)
             sid = int(sm.requestSensor(name, pid))
-            if sid >= 0:
-                s = dbus.Interface(
-                    bus.get_object("com.nokia.SensorService", f"/SensorManager/{name}"),
-                    iface,
-                )
-                try:
-                    s.setStandbyOverride(dbus.Int32(sid), dbus.Boolean(True))
-                except Exception:
-                    pass
-                try:
-                    s.setInterval(dbus.Int32(sid), dbus.Int32(50))
-                except Exception:
-                    pass
-                s.start(dbus.Int32(sid))
-                active.append((name, sid, s, method, atype, mode))
-                print(f"hybrisdroid-sensors-feed: active {name} (type={atype}, session={sid})", flush=True)
+            if sid < 0:
+                continue
+            obj = bus.get_object("com.nokia.SensorService", f"/SensorManager/{name}")
+            s = dbus.Interface(obj, iface)
+            try:
+                s.setStandbyOverride(dbus.Int32(sid), dbus.Boolean(True))
+            except Exception:
+                pass
+            try:
+                s.setInterval(dbus.Int32(sid), dbus.Int32(interval_ms))
+            except Exception:
+                pass
+            s.start(dbus.Int32(sid))
+            bus.add_signal_receiver(
+                make_handler(name, atype, mode),
+                signal_name="dataAvailable",
+                dbus_interface=iface,
+                bus_name="com.nokia.SensorService",
+                path=f"/SensorManager/{name}",
+            )
+            last_seen_mono[name] = time.monotonic()
+            active.append((name, sid, s, mode, interval_ms))
+            print(
+                f"hybrisdroid-sensors-feed: active {name} (type={atype}, session={sid}, {interval_ms}ms signal)",
+                flush=True,
+            )
         except Exception as exc:
             print(f"hybrisdroid-sensors-feed: skip {name}: {exc}", flush=True)
 
@@ -91,69 +148,30 @@ def main() -> int:
         print("hybrisdroid-sensors-feed: no sensors acquired", file=sys.stderr)
         return 1
 
-    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    last_raw_ts: dict[str, int] = {}
-    last_change_mono: dict[str, float] = {name: time.monotonic() for name, *_ in active}
-    last_kick_mono: dict[str, float] = {}
-    try:
-        while True:
-            now_mono = time.monotonic()
-            for name, sid, s, method, atype, mode in active:
+    def watchdog() -> bool:
+        now = time.monotonic()
+        for name, sid, s, mode, interval_ms in active:
+            if mode in ("gyro", "mag") and now - last_seen_mono.get(name, 0.0) >= 4.0:
                 try:
-                    val = getattr(s, method)()
-                    if not val:
-                        continue
-                    raw_ts = int(val[0])
-                    if raw_ts == last_raw_ts.get(name):
-                        # Sailfish hybris gyro/mag adaptors can stall silently after
-                        # display standby/resume; restart the session if stale >3s.
-                        if mode in ("gyro", "mag"):
-                            if (now_mono - last_change_mono.get(name, 0.0) >= 3.0
-                                    and now_mono - last_kick_mono.get(name, 0.0) >= 5.0):
-                                last_kick_mono[name] = now_mono
-                                try:
-                                    s.stop(dbus.Int32(sid))
-                                    s.setStandbyOverride(dbus.Int32(sid), dbus.Boolean(True))
-                                    s.setInterval(dbus.Int32(sid), dbus.Int32(50))
-                                    s.start(dbus.Int32(sid))
-                                except Exception:
-                                    pass
-                        continue
-                    last_raw_ts[name] = raw_ts
-                    last_change_mono[name] = now_mono
-                    # sensorfw timestamps are monotonic microseconds; Android expects nanoseconds.
-                    ts = raw_ts * 1000
-                    flags = 0
-                    if mode == "accel" and len(val) >= 4:
-                        # sensorfw Accelerometer: milli-g (mg) -> Android m/s^2
-                        x = float(val[1]) * _MG_TO_MS2
-                        y = float(val[2]) * _MG_TO_MS2
-                        z = float(val[3]) * _MG_TO_MS2
-                    elif mode == "gyro" and len(val) >= 4:
-                        # sensorfw Gyroscope: milli-deg/s (mdps) -> Android rad/s
-                        x = float(val[1]) * _MDPS_TO_RADS
-                        y = float(val[2]) * _MDPS_TO_RADS
-                        z = float(val[3]) * _MDPS_TO_RADS
-                    elif mode == "mag" and len(val) >= 5:
-                        # sensorfw MagneticField: (ts_us, level, x_nT, y_nT, z_nT, ...)
-                        # luigi's hybrismagnetometeradaptor stays at level=1 even with needs_calibration=0.
-                        raw_lvl = int(val[1])
-                        flags = 3 if raw_lvl >= 1 else 0
-                        x, y, z = float(val[2]) / 1000.0, float(val[3]) / 1000.0, float(val[4]) / 1000.0
-                    elif mode == "scalar" and len(val) >= 2:
-                        x, y, z = float(val[1]), 0.0, 0.0
-                    else:
-                        continue
-                    pkt = struct.pack("<qifffI", ts, atype, x, y, z, flags)
-                    try:
-                        tx.sendto(pkt, sock_path)
-                    except OSError:
-                        pass
+                    s.stop(dbus.Int32(sid))
+                    s.setStandbyOverride(dbus.Int32(sid), dbus.Boolean(True))
+                    s.setInterval(dbus.Int32(sid), dbus.Int32(interval_ms))
+                    s.start(dbus.Int32(sid))
+                    last_seen_mono[name] = now
                 except Exception:
-                    continue
-            time.sleep(0.05)
-    except KeyboardInterrupt:
-        pass
+                    pass
+        return True
+
+    GLib.timeout_add_seconds(5, watchdog)
+    loop = GLib.MainLoop()
+
+    def _stop(*_):
+        loop.quit()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    try:
+        loop.run()
     finally:
         for name, sid, s, *_ in active:
             try:
