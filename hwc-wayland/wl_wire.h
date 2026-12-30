@@ -631,7 +631,31 @@ class Client {
                 else if (iface == "wl_seat") { mSeatId = name; mSeatVer = ver; }
             }
         } else if (mExtSurfaceIds.count(oid)) {
-            if (op == 2 /* qt_extended_surface.close */) {
+            if (op == 0 /* qt_extended_surface.onscreen_visibility */ && plen >= 4) {
+                int32_t vis = 0;
+                memcpy(&vis, p, 4);
+                std::string focused_app;
+                uint32_t target_surf = 0;
+                if (vis == 1) {
+                    std::lock_guard<std::mutex> lock(mSendMu);
+                    auto it = mExtSurfToApp.find(oid);
+                    if (it != mExtSurfToApp.end()) {
+                        auto wit = mWindows.find(it->second);
+                        if (wit != mWindows.end() && wit->second.surface_id != mActiveSurfaceId) {
+                            mActiveSurfaceId = wit->second.surface_id;
+                            mActiveAppId = it->second;
+                            target_surf = mActiveSurfaceId;
+                            mFrozen = false;
+                            focused_app = it->second;
+                        }
+                    }
+                }
+                if (!focused_app.empty()) {
+                    ALOGI("wl_wire: onscreen_visibility=1 switched active window -> app=%s surf=%u",
+                          focused_app.c_str(), target_surf);
+                    if (mOnWindowFocus) mOnWindowFocus(focused_app);
+                }
+            } else if (op == 2 /* qt_extended_surface.close */) {
                 std::string app_id;
                 {
                     std::lock_guard<std::mutex> lock(mSendMu);
@@ -643,7 +667,6 @@ class Client {
                     if (mOnWindowClose) mOnWindowClose(app_id);
                 }
             }
-            // Ignore onscreen_visibility (op 0) & set_generic_property (op 1).
         } else if (mShellSurfaceIds.count(oid) && op == 0 /* ping */ && plen >= 4) {
             uint32_t serial = 0;
             memcpy(&serial, p, 4);
