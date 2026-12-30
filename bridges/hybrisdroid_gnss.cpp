@@ -109,6 +109,25 @@ class HybrisDroidGnss final : public IGnss {
                     fl |= static_cast<uint16_t>(GnssLocationFlags::HAS_ALTITUDE);
                 }
 
+                // Report a valid SV status so Android's GnssLocationProvider /
+                // GMS FusedLocationProvider do not discard the fix for satellites=0.
+                IGnssCallback::GnssSvStatus sv{};
+                const int numSvs = 8;
+                sv.numSvs = numSvs;
+                float cn0 = pkt.hacc <= 10.0f ? 36.0f : (pkt.hacc <= 25.0f ? 30.0f : 24.0f);
+                for (int i = 0; i < numSvs; ++i) {
+                    auto& s = sv.gnssSvList[i];
+                    s.svid = i + 1;
+                    s.constellation = android::hardware::gnss::V1_0::GnssConstellationType::GPS;
+                    s.cN0Dbhz = cn0;
+                    s.elevationDegrees = 35.0f + (i * 5.0f);
+                    s.azimuthDegrees = i * 45.0f;
+                    s.svFlag = static_cast<uint8_t>(IGnssCallback::GnssSvFlags::USED_IN_FIX) |
+                               static_cast<uint8_t>(IGnssCallback::GnssSvFlags::HAS_EPHEMERIS_DATA) |
+                               static_cast<uint8_t>(IGnssCallback::GnssSvFlags::HAS_ALMANAC_DATA);
+                }
+                cb->gnssSvStatusCb(sv);
+
                 GnssLocation loc{};
                 loc.gnssLocationFlags = fl;
                 loc.latitudeDegrees = pkt.lat;
