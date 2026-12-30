@@ -134,12 +134,15 @@ class HybrisDroidControl(dbus.service.Object):
 
     @dbus.service.method(BUS_NAME, in_signature="i", out_signature="b")
     def SetRefreshRate(self, rate):
-        rval = "60.0" if int(rate) <= 60 else "120.0"
+        peak = "60.0" if int(rate) <= 60 else "120.0"
+        # Keep min_refresh_rate at 60.0 so 120 Hz mode scales dynamically
+        # (120 Hz on touch/scroll, 60 Hz on idle / 30 fps video).
+        pairs = (("peak_refresh_rate", peak), ("min_refresh_rate", "60.0"))
         ok = True
-        for key in ("peak_refresh_rate", "min_refresh_rate"):
+        for key, val in pairs:
             r = subprocess.run(
                 ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--",
-                 "/system/bin/settings", "put", "system", key, rval],
+                 "/system/bin/settings", "put", "system", key, val],
                 check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             if r.returncode != 0:
