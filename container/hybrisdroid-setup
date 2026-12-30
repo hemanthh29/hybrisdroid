@@ -196,6 +196,8 @@ lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardwa
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.fingerprint.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.location.gps.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/hybrisdroid_default_perms.xml product/etc/default-permissions/hybrisdroid-gms.xml none bind,ro,create=file,optional 0 0
+# Optional static RRO reserving Sailfish cutout height in portrait status bar (no landscape black bars)
+lxc.mount.entry = $OVL_DIR/hybrisdroid-statusbar.apk product/overlay/HybrisDroidStatusBar.apk none bind,ro,create=file,optional 0 0
 # Mask vendor FrameworksResCommon.apk (enables config_enableWifiDisplay=true without wifi.direct)
 lxc.mount.entry = $OVL_DIR/coldboot_done vendor/overlay/FrameworksResCommon.apk none bind,ro,create=file,optional 0 0
 # Mask odm OPlusFrameworksResTarget.apk (removes bare-metal DisplayCutout strip in
