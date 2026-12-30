@@ -44,7 +44,24 @@ def query_geoclue_position() -> tuple[float, float, float] | None:
     return None
 
 
+def wait_for_location_service(timeout_s: float = 45.0) -> bool:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            out = subprocess.check_output(
+                LXC + ["/system/bin/service", "check", "location"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            if "found" in out:
+                return True
+        except Exception:
+            pass
+        time.sleep(1.0)
+    return False
+
+
 def enable_android_test_provider() -> None:
+    wait_for_location_service()
     for who in ("android", "0", "com.android.shell"):
         subprocess.run(
             LXC + ["/system/bin/appops", "set", who, "android:mock_location", "allow"],
