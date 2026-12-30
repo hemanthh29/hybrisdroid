@@ -22,7 +22,6 @@ DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
 LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
-VIS_RE = re.compile(r"HybrisDroidVis:\s*([a-zA-Z0-9._-]+)\s+(\d+)")
 HOME_RE = re.compile(r"HybrisDroidHome.*:\s*HOME")
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
@@ -368,34 +367,9 @@ def main() -> int:
         bufsize=1,
     )
     last_pkg = ""
-    minimized_pkg = ""
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
-            mv = VIS_RE.search(line)
-            if mv:
-                vpkg, vstr = mv.group(1), mv.group(2)
-                vis = int(vstr)
-                # QWindow::Visibility: 0=Hidden, 3=Minimized (Recents), 1/2/4/5=Visible/Fullscreen.
-                # Composer already freezes/unfreezes in-process on onscreen_visibility (<0.05 ms),
-                # so watcher only needs to pause/resume Android media without screencap or wm raise.
-                if vis in (0, 3):
-                    minimized_pkg = vpkg
-                    active_app_state["pkg"] = vpkg
-                    subprocess.run(
-                        LXC + ["/system/bin/input", "keyevent", "223"],  # KEYCODE_SLEEP
-                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
-                    )
-                    print(f"hybrisdroid-watcher: {vpkg} vis={vis} (minimized) -> KEYCODE_SLEEP", flush=True)
-                elif vis in (1, 2, 4, 5):
-                    minimized_pkg = ""
-                    if _mce_get("get_display_status", "on") == "on" and _mce_get("get_tklock_mode", "unlocked") == "unlocked":
-                        subprocess.run(
-                            LXC + ["/system/bin/input", "keyevent", "224"],  # KEYCODE_WAKEUP
-                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
-                        )
-                        print(f"hybrisdroid-watcher: {vpkg} vis={vis} (restored) -> KEYCODE_WAKEUP", flush=True)
-                continue
             if HOME_RE.search(line):
                 print("hybrisdroid-watcher: Android HOME -> hiding active card to return to Sailfish", flush=True)
                 subprocess.run([WM_BIN, "freeze"], check=False)

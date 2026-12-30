@@ -384,78 +384,6 @@ class Client {
         return true;
     }
 
-    // Copy linear RGBA_8888 pixels straight from RAM into a private wl_shm XRGB8888 buffer
-    // (used on onscreen_visibility=Minimized so KEYCODE_SLEEP clearing ION cannot blank the card).
-    bool attachShmFromPixels(const std::string& app_id, const uint8_t* src,
-                             uint32_t w, uint32_t h, uint32_t stride_px) {
-        if (!src || w == 0 || h == 0 || w > 4096 || h > 4096 || stride_px < w) return false;
-        size_t px_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
-        char tmpl[] = "/dev/shm/hybrisdroid_snap_XXXXXX";
-        int sfd = ::mkstemp(tmpl);
-        if (sfd < 0) {
-            char tmpl2[] = "/data/local/tmp/hybrisdroid_shm_XXXXXX";
-            sfd = ::mkstemp(tmpl2);
-            if (sfd < 0) return false;
-            ::unlink(tmpl2);
-        } else {
-            ::unlink(tmpl);
-        }
-        if (::ftruncate(sfd, static_cast<off_t>(px_bytes)) != 0) {
-            ::close(sfd);
-            return false;
-        }
-        uint8_t* dst = static_cast<uint8_t*>(
-            ::mmap(nullptr, px_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0));
-        if (dst == MAP_FAILED) {
-            ::close(sfd);
-            return false;
-        }
-        size_t src_row_bytes = static_cast<size_t>(stride_px) * 4;
-        size_t dst_row_bytes = static_cast<size_t>(w) * 4;
-        for (uint32_t y = 0; y < h; y++) {
-            const uint8_t* srow = src + static_cast<size_t>(y) * src_row_bytes;
-            uint8_t* drow = dst + static_cast<size_t>(y) * dst_row_bytes;
-            for (uint32_t x = 0; x < w; x++) {
-                size_t i = static_cast<size_t>(x) * 4;
-                drow[i + 0] = srow[i + 2];  // B
-                drow[i + 1] = srow[i + 1];  // G
-                drow[i + 2] = srow[i + 0];  // R
-                drow[i + 3] = 0xFF;         // X
-            }
-        }
-        ::munmap(dst, px_bytes);
-
-        std::lock_guard<std::mutex> lock(mSendMu);
-        if (mFd < 0 || !mBoundShm) {
-            ::close(sfd);
-            return false;
-        }
-        auto it = mWindows.find(app_id);
-        if (it == mWindows.end()) {
-            ::close(sfd);
-            return false;
-        }
-        uint32_t surf = it->second.surface_id;
-        uint32_t pool_id = allocIdLocked();
-        if (!sendMsgWithFdLocked(mBoundShm, 0 /* create_pool */,
-                                 {pool_id, static_cast<uint32_t>(px_bytes)}, sfd)) {
-            ::close(sfd);
-            return false;
-        }
-        ::close(sfd);
-        uint32_t buf_id = allocIdLocked();
-        sendMsgLocked(pool_id, 0 /* create_buffer */,
-                      {buf_id, 0, w, h, w * 4, 1 /* XRGB8888 */});
-        sendMsgLocked(pool_id, 1 /* destroy */, {});
-        trackBuffer(buf_id);
-        sendMsgLocked(surf, 1 /* attach */, {buf_id, 0, 0});
-        sendMsgLocked(surf, 2 /* damage */, {0, 0, w, h});
-        sendMsgLocked(surf, 6 /* commit */, {});
-        ALOGI("wl_wire: pinned in-RAM wl_shm snapshot app=%s surface=%u (%ux%u buf=%u)",
-              app_id.c_str(), surf, w, h, buf_id);
-        return true;
-    }
-
     std::string activeAppId() {
         std::lock_guard<std::mutex> lock(mSendMu);
         return mActiveAppId;
@@ -553,7 +481,6 @@ class Client {
     void setBufferReleaseCallback(std::function<void(uint32_t)> cb) { mOnBufferRelease = std::move(cb); }
     void setTouchCallback(std::function<void(const TouchEvent&)> cb) { mOnTouch = std::move(cb); }
     void setWindowCloseCallback(std::function<void(const std::string&)> cb) { mOnWindowClose = std::move(cb); }
-    void setVisibilityCallback(std::function<void(const std::string&, int32_t)> cb) { mOnVisibility = std::move(cb); }
 
    private:
     uint32_t attachExtendedSurfaceLocked(uint32_t surf_id, const std::string& app_id) {
@@ -700,30 +627,19 @@ class Client {
                 else if (iface == "wl_seat") { mSeatId = name; mSeatVer = ver; }
             }
         } else if (mExtSurfaceIds.count(oid)) {
-            std::string app_id;
-            {
-                std::lock_guard<std::mutex> lock(mSendMu);
-                auto it = mExtSurfToApp.find(oid);
-                if (it != mExtSurfToApp.end()) app_id = it->second;
-            }
-            if (op == 0 /* qt_extended_surface.onscreen_visibility */ && plen >= 4) {
-                int32_t vis = 0;
-                memcpy(&vis, p, 4);
-                if (!app_id.empty()) {
-                    {
-                        std::lock_guard<std::mutex> lock(mSendMu);
-                        mFrozen = (vis == 0 || vis == 3);
-                    }
-                    ALOGI("HybrisDroidVis: %s %d", app_id.c_str(), vis);
-                    if (mOnVisibility) mOnVisibility(app_id, vis);
+            if (op == 2 /* qt_extended_surface.close */) {
+                std::string app_id;
+                {
+                    std::lock_guard<std::mutex> lock(mSendMu);
+                    auto it = mExtSurfToApp.find(oid);
+                    if (it != mExtSurfToApp.end()) app_id = it->second;
                 }
-            } else if (op == 2 /* qt_extended_surface.close */) {
                 if (!app_id.empty()) {
                     ALOGI("wl_wire: qt_extended_surface.close app=%s ext=%u", app_id.c_str(), oid);
                     if (mOnWindowClose) mOnWindowClose(app_id);
                 }
             }
-            // Ignore set_generic_property (op 1).
+            // Ignore onscreen_visibility (op 0) & set_generic_property (op 1).
         } else if (mShellSurfaceIds.count(oid) && op == 0 /* ping */ && plen >= 4) {
             uint32_t serial = 0;
             memcpy(&serial, p, 4);
@@ -844,7 +760,6 @@ class Client {
     std::function<void(uint32_t)> mOnBufferRelease;
     std::function<void(const TouchEvent&)> mOnTouch;
     std::function<void(const std::string&)> mOnWindowClose;
-    std::function<void(const std::string&, int32_t)> mOnVisibility;
 
    public:
     void trackBuffer(uint32_t buf_id) {
