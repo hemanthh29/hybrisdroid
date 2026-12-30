@@ -75,8 +75,28 @@ public final class HybrisDroidInput {
     private int eventCount = 0;
     private final LinkedHashMap<Integer, Pointer> active = new LinkedHashMap<>();
     private long downTimeMs = 0;
+    // Reusable scratch arrays to avoid per-move allocations at 120 Hz
+    private final MotionEvent.PointerProperties[][] propsPool = new MotionEvent.PointerProperties[17][];
+    private final MotionEvent.PointerCoords[][] coordsPool = new MotionEvent.PointerCoords[17][];
+    private final MotionEvent.PointerProperties[] propsScratch = new MotionEvent.PointerProperties[16];
+    private final MotionEvent.PointerCoords[] coordsScratch = new MotionEvent.PointerCoords[16];
 
-    private HybrisDroidInput() {}
+    private HybrisDroidInput() {
+        for (int i = 0; i < 16; i++) {
+            propsScratch[i] = new MotionEvent.PointerProperties();
+            coordsScratch[i] = new MotionEvent.PointerCoords();
+        }
+        for (int n = 1; n <= 16; n++) {
+            MotionEvent.PointerProperties[] pp = new MotionEvent.PointerProperties[n];
+            MotionEvent.PointerCoords[] cc = new MotionEvent.PointerCoords[n];
+            for (int i = 0; i < n; i++) {
+                pp[i] = propsScratch[i];
+                cc[i] = coordsScratch[i];
+            }
+            propsPool[n] = pp;
+            coordsPool[n] = cc;
+        }
+    }
 
     private boolean ensureInputManager() {
         if (inputManager != null && injectMethod != null && inputBinder != null && inputBinder.isBinderAlive()) {
@@ -138,9 +158,9 @@ public final class HybrisDroidInput {
         return false;
     }
 
-    private int getDisplayRotation() {
+    private int getDisplayRotation(boolean forceCheck) {
         long now = SystemClock.uptimeMillis();
-        if (now - lastRotationCheckMs < 200) return cachedRotation;
+        if (!forceCheck && now - lastRotationCheckMs < 2000) return cachedRotation;
         lastRotationCheckMs = now;
         try {
             if (windowManager == null || getRotationMethod == null || wmBinder == null || !wmBinder.isBinderAlive()) {
@@ -177,18 +197,20 @@ public final class HybrisDroidInput {
     private void inject(int action, long eventTimeMs, int actionIndex) {
         int count = active.size();
         if (count == 0) return;
-        int rot = getDisplayRotation();
+        if (count > 16) count = 16;
+        // Only query display rotation binder IPC on finger down (or every 2s), never mid-drag.
+        int rot = getDisplayRotation(action == MotionEvent.ACTION_DOWN);
 
-        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
-        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
+        MotionEvent.PointerProperties[] props = propsPool[count];
+        MotionEvent.PointerCoords[] coords = coordsPool[count];
         int i = 0;
         for (Pointer p : active.values()) {
-            MotionEvent.PointerProperties pp = new MotionEvent.PointerProperties();
+            if (i >= count) break;
+            MotionEvent.PointerProperties pp = props[i];
             pp.id = p.slot; // Android requires pointer ID in [0, 31]; Lipstick sends monotonic IDs!
             pp.toolType = MotionEvent.TOOL_TYPE_FINGER;
-            props[i] = pp;
 
-            MotionEvent.PointerCoords pc = new MotionEvent.PointerCoords();
+            MotionEvent.PointerCoords pc = coords[i];
             switch (rot) {
                 case 1: // ROTATION_90 (top edge on left)
                     pc.x = p.y;
@@ -209,7 +231,6 @@ public final class HybrisDroidInput {
             }
             pc.pressure = 1.0f;
             pc.size = 1.0f;
-            coords[i] = pc;
             i++;
         }
 
