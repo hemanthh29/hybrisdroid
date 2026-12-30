@@ -95,8 +95,10 @@ def main() -> int:
                         x, y, z = float(val[1]), float(val[2]), float(val[3])
                     elif mode == "mag" and len(val) >= 5:
                         # sensorfw MagneticField: (ts_us, level, x_nT, y_nT, z_nT, ...)
+                        # luigi's hybrismagnetometeradaptor stays at level=1 even with needs_calibration=0.
                         ts = time.monotonic_ns()
-                        flags = max(0, min(3, int(val[1])))
+                        raw_lvl = int(val[1])
+                        flags = 3 if raw_lvl >= 1 else 0
                         x, y, z = float(val[2]) / 1000.0, float(val[3]) / 1000.0, float(val[4]) / 1000.0
                     elif mode == "scalar" and len(val) >= 2:
                         x, y, z = float(val[1]), 0.0, 0.0
