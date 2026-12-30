@@ -379,6 +379,19 @@ class HybrisDroidComposerHal final : public ComposerHal {
         if (mWl.isFrozen() || !mWl.hasActiveSurface()) {
             return Error::NONE;
         }
+        {
+            // Keep a dup of the last live ION fd so onscreen_visibility=Minimized can
+            // copy it straight into a private wl_shm buffer in RAM (zero copy during playback).
+            int dupfd = ::dup(fds[0]);
+            if (dupfd >= 0) {
+                std::lock_guard<std::mutex> lock(mLastMu);
+                if (mLastIonFd >= 0) ::close(mLastIonFd);
+                mLastIonFd = dupfd;
+                mLastW = width;
+                mLastH = height;
+                mLastStride = stride;
+            }
+        }
         uint32_t buf_id = mWl.createAndroidBuffer(
             fds, target->numFds, ints, target->numInts,
             width, height, stride, format, kGrallocUsageHwRender);
@@ -475,6 +488,35 @@ class HybrisDroidComposerHal final : public ComposerHal {
         mWl.setWindowCloseCallback([this](const std::string& app_id) {
             ALOGI("HybrisDroidClose: %s", app_id.c_str());
             mWl.forgetWindow(app_id);
+        });
+        mWl.setVisibilityCallback([this](const std::string& app_id, int32_t vis) {
+            if (vis != 0 && vis != 3) return;
+            int fd = -1;
+            int32_t w = 0, h = 0, stride = 0;
+            {
+                std::lock_guard<std::mutex> lock(mLastMu);
+                if (mLastIonFd >= 0) {
+                    fd = ::dup(mLastIonFd);
+                    w = mLastW;
+                    h = mLastH;
+                    stride = mLastStride;
+                }
+            }
+            if (fd < 0 || w <= 0 || h <= 0 || stride < w) {
+                if (fd >= 0) ::close(fd);
+                return;
+            }
+            size_t map_bytes = static_cast<size_t>(stride) * static_cast<size_t>(h) * 4;
+            uint8_t* ptr = static_cast<uint8_t*>(
+                ::mmap(nullptr, map_bytes, PROT_READ, MAP_SHARED, fd, 0));
+            if (ptr != MAP_FAILED) {
+                mWl.attachShmFromPixels(app_id, ptr,
+                                        static_cast<uint32_t>(w),
+                                        static_cast<uint32_t>(h),
+                                        static_cast<uint32_t>(stride));
+                ::munmap(ptr, map_bytes);
+            }
+            ::close(fd);
         });
         if (!mWl.connect(kWaylandSocket)) {
             ALOGW("Lipstick socket %s unavailable; staying headless for now", kWaylandSocket);
@@ -582,6 +624,11 @@ class HybrisDroidComposerHal final : public ComposerHal {
     std::thread mWlThread;
     std::thread mWmThread;
     std::atomic<uint64_t> mFramesPresented{0};
+    std::mutex mLastMu;
+    int mLastIonFd = -1;
+    int32_t mLastW = 0;
+    int32_t mLastH = 0;
+    int32_t mLastStride = 0;
     std::atomic<Config> mActiveConfig{kDefaultConfig};
     std::atomic<int32_t> mActiveVsyncNs{vsyncNsForConfig(kDefaultConfig)};
 
