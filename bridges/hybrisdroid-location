@@ -122,15 +122,19 @@ def enable_android_test_provider() -> None:
             print(f"hybrisdroid-location: set-test-provider-enabled {prov} failed: {r.stderr.strip()}", flush=True)
 
 
-def push_android_fix(lat: float, lon: float, alt: float, hacc: float = 100.0) -> None:
+def push_android_fix(lat: float, lon: float, alt: float, hacc: float = 100.0) -> bool:
+    ok = True
     for prov in ANDROID_PROVIDERS:
-        subprocess.run(
+        r = subprocess.run(
             LXC + [
                 "/system/bin/cmd", "location", "providers", "set-test-provider-location",
                 prov, "--location", f"{lat:.6f},{lon:.6f}", "--accuracy", f"{hacc:.1f}",
             ],
-            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=False, text=True, capture_output=True,
         )
+        if r.returncode != 0:
+            ok = False
+    return ok
 
 
 def main() -> int:
@@ -175,7 +179,10 @@ def main() -> int:
                 now = time.monotonic()
                 moved = key != last or fix[3] < last_hacc - 2.0
                 if moved or now - last_push >= 10.0:
-                    push_android_fix(*fix)
+                    if not push_android_fix(*fix):
+                        print("hybrisdroid-location: test provider lost (system_server restarted?), re-registering...", flush=True)
+                        enable_android_test_provider()
+                        push_android_fix(*fix)
                     last = key
                     last_hacc = fix[3]
                     last_push = now
