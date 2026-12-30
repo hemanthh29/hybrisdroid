@@ -239,9 +239,46 @@ def zygote_orphan_reaper(stop_event: threading.Event) -> None:
         )
 
 
+def _mce_get(method: str, default: str) -> str:
+    try:
+        out = subprocess.check_output(
+            [
+                "dbus-send", "--system", "--print-reply",
+                "--dest=com.nokia.mce", "/com/nokia/mce/request",
+                f"com.nokia.mce.request.{method}",
+            ],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        for token in ('"off"', '"on"', '"locked"', '"unlocked"'):
+            if token in out:
+                return token.strip('"')
+    except Exception:
+        pass
+    return default
+
+
 def display_state_watcher(stop_event: threading.Event) -> None:
-    """Sync Sailfish mce screen off/on to Android SLEEP/WAKEUP so media pauses when locked."""
-    last_state = ""
+    """Keep Android awake only when Sailfish display is ON and unlocked."""
+    disp = _mce_get("get_display_status", "on")
+    lock = _mce_get("get_tklock_mode", "unlocked")
+    last_awake: bool | None = None
+
+    def apply_state() -> None:
+        nonlocal last_awake
+        awake = (disp == "on") and (lock == "unlocked")
+        if awake == last_awake:
+            return
+        last_awake = awake
+        keycode = "224" if awake else "223"  # KEYCODE_WAKEUP / KEYCODE_SLEEP
+        subprocess.run(
+            LXC + ["/system/bin/input", "keyevent", keycode],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        print(
+            f"hybrisdroid-watcher: Sailfish display={disp} lock={lock} -> Android keyevent {keycode}",
+            flush=True,
+        )
+
     while not stop_event.is_set():
         proc = None
         try:
@@ -249,30 +286,39 @@ def display_state_watcher(stop_event: threading.Event) -> None:
                 [
                     "dbus-monitor", "--system",
                     "type='signal',interface='com.nokia.mce.signal',member='display_status_ind'",
+                    "type='signal',interface='com.nokia.mce.signal',member='tklock_mode_ind'",
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
             )
             assert proc.stdout is not None
+            cur_member = ""
             for line in proc.stdout:
                 if stop_event.is_set():
                     break
+                if "member=display_status_ind" in line:
+                    cur_member = "disp"
+                    continue
+                if "member=tklock_mode_ind" in line:
+                    cur_member = "lock"
+                    continue
                 if 'string "' not in line:
                     continue
-                if '"off"' in line:
-                    state = "off"
-                elif '"on"' in line:
-                    state = "on"
-                else:
-                    continue
-                if state == last_state:
-                    continue
-                last_state = state
-                keycode = "223" if state == "off" else "224"  # KEYCODE_SLEEP / KEYCODE_WAKEUP
-                subprocess.run(
-                    LXC + ["/system/bin/input", "keyevent", keycode],
-                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
-                )
-                print(f"hybrisdroid-watcher: Sailfish display {state} -> Android keyevent {keycode}", flush=True)
+                if cur_member == "disp":
+                    if '"off"' in line:
+                        disp = "off"
+                    elif '"on"' in line:
+                        disp = "on"
+                    else:
+                        continue
+                    apply_state()
+                elif cur_member == "lock":
+                    if '"locked"' in line:
+                        lock = "locked"
+                    elif '"unlocked"' in line:
+                        lock = "unlocked"
+                    else:
+                        continue
+                    apply_state()
         except Exception:
             stop_event.wait(2.0)
         finally:
