@@ -331,6 +331,22 @@ def display_state_watcher(stop_event: threading.Event) -> None:
                     pass
 
 
+def get_top_pkg() -> str:
+    try:
+        out = subprocess.check_output(
+            LXC + ["/system/bin/dumpsys", "activity", "activities"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        for line in out.splitlines():
+            if "topResumedActivity=" in line or "mResumedActivity:" in line:
+                m = re.search(r"\b([a-zA-Z0-9._-]+)/", line)
+                if m and m.group(1) != "org.hybrisdroid.home":
+                    return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
 def main() -> int:
     stop_event = threading.Event()
     # Note: Android uses its native LatinIME keyboard in v1 (Maliit bridge kept in
@@ -361,8 +377,9 @@ def main() -> int:
                 if card_asleep:
                     continue
                 card_asleep = True
-                cur = active_app_state["pkg"]
+                cur = active_app_state["pkg"] or get_top_pkg()
                 if cur:
+                    active_app_state["pkg"] = cur
                     subprocess.run([WM_BIN, "freeze"], check=False, timeout=2)
                     subprocess.run(
                         LXC + ["/system/bin/screencap", SNAP_PATH],
