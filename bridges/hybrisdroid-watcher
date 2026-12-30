@@ -239,6 +239,50 @@ def zygote_orphan_reaper(stop_event: threading.Event) -> None:
         )
 
 
+def display_state_watcher(stop_event: threading.Event) -> None:
+    """Sync Sailfish mce screen off/on to Android SLEEP/WAKEUP so media pauses when locked."""
+    last_state = ""
+    while not stop_event.is_set():
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [
+                    "dbus-monitor", "--system",
+                    "type='signal',interface='com.nokia.mce.signal',member='display_status_ind'",
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if stop_event.is_set():
+                    break
+                if 'string "' not in line:
+                    continue
+                if '"off"' in line:
+                    state = "off"
+                elif '"on"' in line:
+                    state = "on"
+                else:
+                    continue
+                if state == last_state:
+                    continue
+                last_state = state
+                keycode = "223" if state == "off" else "224"  # KEYCODE_SLEEP / KEYCODE_WAKEUP
+                subprocess.run(
+                    LXC + ["/system/bin/input", "keyevent", keycode],
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                )
+                print(f"hybrisdroid-watcher: Sailfish display {state} -> Android keyevent {keycode}", flush=True)
+        except Exception:
+            stop_event.wait(2.0)
+        finally:
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+
 def main() -> int:
     stop_event = threading.Event()
     # Note: Android uses its native LatinIME keyboard in v1 (Maliit bridge kept in
@@ -246,6 +290,7 @@ def main() -> int:
     threading.Thread(target=launch_server, args=(stop_event,), daemon=True).start()
     threading.Thread(target=app_sync_watcher, args=(stop_event,), daemon=True).start()
     threading.Thread(target=zygote_orphan_reaper, args=(stop_event,), daemon=True).start()
+    threading.Thread(target=display_state_watcher, args=(stop_event,), daemon=True).start()
 
     proc = subprocess.Popen(
         LXC + [
