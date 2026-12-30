@@ -36,6 +36,7 @@ using android::hardware::Return;
 using android::hardware::Void;
 using android::hardware::sensors::V1_0::Event;
 using android::hardware::sensors::V1_0::ISensors;
+using android::hardware::sensors::V1_0::MetaDataEventType;
 using android::hardware::sensors::V1_0::OperationMode;
 using android::hardware::sensors::V1_0::RateLevel;
 using android::hardware::sensors::V1_0::Result;
@@ -234,7 +235,22 @@ class HybrisDroidSensors final : public ISensors {
     }
 
     Return<Result> flush(int32_t sensorHandle) override {
-        return isValidHandle(sensorHandle) ? Result::OK : Result::BAD_VALUE;
+        if (!isValidHandle(sensorHandle)) {
+            return Result::BAD_VALUE;
+        }
+        // Per ISensors@1.0 contract, every OK flush() must emit
+        // META_DATA_FLUSH_COMPLETE so SensorService clears "First flush pending".
+        Event ev{};
+        ev.sensorType = SensorType::META_DATA;
+        ev.sensorHandle = sensorHandle;
+        ev.u.meta.what = MetaDataEventType::META_DATA_FLUSH_COMPLETE;
+        {
+            std::lock_guard<std::mutex> lock(mMu);
+            if (mQueue.size() >= kMaxQueue) mQueue.pop_front();
+            mQueue.push_back(ev);
+        }
+        mCv.notify_one();
+        return Result::OK;
     }
 
     Return<Result> injectSensorData(const Event& /*event*/) override {
