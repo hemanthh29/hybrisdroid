@@ -34,6 +34,7 @@ REL_SOCK = "dev/socket/hybrisdroid_sensors"
 SENSOR_SPECS = [
     # (sensorfw plugin, dbus interface, method, Android sensor type, mode)
     ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "xyz"),
+    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag"),
     ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "xyz"),
     ("alssensor", "local.ALSSensor", "lux", 5, "scalar"),
     ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar"),
@@ -89,13 +90,19 @@ def main() -> int:
                 try:
                     val = getattr(s, method)()
                     ts = int(val[0]) if len(val) >= 1 else time.monotonic_ns()
+                    flags = 0
                     if mode == "xyz" and len(val) >= 4:
                         x, y, z = float(val[1]), float(val[2]), float(val[3])
+                    elif mode == "mag" and len(val) >= 5:
+                        # sensorfw MagneticField: (ts_us, level, x_nT, y_nT, z_nT, ...)
+                        ts = time.monotonic_ns()
+                        flags = max(0, min(3, int(val[1])))
+                        x, y, z = float(val[2]) / 1000.0, float(val[3]) / 1000.0, float(val[4]) / 1000.0
                     elif mode == "scalar" and len(val) >= 2:
                         x, y, z = float(val[1]), 0.0, 0.0
                     else:
                         continue
-                    pkt = struct.pack("<qifffI", ts, atype, x, y, z, 0)
+                    pkt = struct.pack("<qifffI", ts, atype, x, y, z, flags)
                     try:
                         tx.sendto(pkt, sock_path)
                     except OSError:
