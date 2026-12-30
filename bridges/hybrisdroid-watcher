@@ -353,10 +353,14 @@ def main() -> int:
         bufsize=1,
     )
     last_pkg = ""
+    card_asleep = False
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
             if FOCUS_LOST_RE.search(line):
+                if card_asleep:
+                    continue
+                card_asleep = True
                 cur = active_app_state["pkg"]
                 if cur:
                     subprocess.run([WM_BIN, "freeze"], check=False, timeout=2)
@@ -372,6 +376,9 @@ def main() -> int:
                 print(f"hybrisdroid-watcher: focus lost ({cur or 'none'}) -> freeze + snapshot + KEYCODE_SLEEP", flush=True)
                 continue
             if FOCUS_GAIN_RE.search(line):
+                if not card_asleep:
+                    continue
+                card_asleep = False
                 if _mce_get("get_display_status", "on") == "on" and _mce_get("get_tklock_mode", "unlocked") == "unlocked":
                     subprocess.run(
                         LXC + ["/system/bin/input", "keyevent", "224"],  # KEYCODE_WAKEUP
