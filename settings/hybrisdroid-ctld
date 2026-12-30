@@ -119,25 +119,38 @@ class HybrisDroidControl(dbus.service.Object):
         r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-camera"), cmd], check=False)
         return r.returncode == 0
 
-    @dbus.service.method(BUS_NAME, in_signature="", out_signature="i")
-    def GetRefreshRate(self):
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
+    def GetRefreshMode(self):
         try:
-            out = subprocess.check_output(
+            mn = subprocess.check_output(
+                ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--",
+                 "/system/bin/settings", "get", "system", "min_refresh_rate"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            ).strip()
+            pk = subprocess.check_output(
                 ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--",
                  "/system/bin/settings", "get", "system", "peak_refresh_rate"],
                 text=True, stderr=subprocess.DEVNULL, timeout=3,
             ).strip()
-            val = int(float(out))
-            return 60 if val <= 60 else 120
+            pk_val = 120.0 if pk.lower() == "infinity" else float(pk)
+            mn_val = 120.0 if mn.lower() == "infinity" else float(mn)
+            if pk_val <= 60.5:
+                return "60"
+            if mn_val >= 90.0:
+                return "120"
+            return "dynamic"
         except Exception:
-            return 120
+            return "dynamic"
 
-    @dbus.service.method(BUS_NAME, in_signature="i", out_signature="b")
-    def SetRefreshRate(self, rate):
-        peak = "60.0" if int(rate) <= 60 else "120.0"
-        # Keep min_refresh_rate at 60.0 so 120 Hz mode scales dynamically
-        # (120 Hz on touch/scroll, 60 Hz on idle / 30 fps video).
-        pairs = (("peak_refresh_rate", peak), ("min_refresh_rate", "60.0"))
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="b")
+    def SetRefreshMode(self, mode):
+        m = str(mode).strip().lower()
+        if m == "60":
+            pairs = (("peak_refresh_rate", "60.0"), ("min_refresh_rate", "60.0"))
+        elif m == "120":
+            pairs = (("peak_refresh_rate", "120.0"), ("min_refresh_rate", "120.0"))
+        else:
+            pairs = (("peak_refresh_rate", "120.0"), ("min_refresh_rate", "60.0"))
         ok = True
         for key, val in pairs:
             r = subprocess.run(
@@ -148,6 +161,14 @@ class HybrisDroidControl(dbus.service.Object):
             if r.returncode != 0:
                 ok = False
         return ok
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="i")
+    def GetRefreshRate(self):
+        return 60 if self.GetRefreshMode() == "60" else 120
+
+    @dbus.service.method(BUS_NAME, in_signature="i", out_signature="b")
+    def SetRefreshRate(self, rate):
+        return self.SetRefreshMode("60" if int(rate) <= 60 else "dynamic")
 
 
 def main() -> int:

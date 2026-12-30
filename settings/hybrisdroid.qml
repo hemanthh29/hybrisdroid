@@ -7,7 +7,7 @@ Page {
 
     property bool running: false
     property bool cameraAndroid: false
-    property bool highRefresh: true
+    property string refreshMode: "dynamic"
     property bool busy: false
     property string ramText: "—"
     property string ipText: "—"
@@ -22,6 +22,21 @@ Page {
         iface: "org.hybrisdroid.Control"
     }
 
+    function applyRefreshMode(mode) {
+        var label = (mode === "60") ? "60 Hz" : ((mode === "120") ? "120 Hz" : "Dynamic (60–120 Hz)")
+        root.statusNote = "Switching to " + label + "..."
+        ctl.call("SetRefreshMode", [mode], function(ok) {
+            if (ok) {
+                root.refreshMode = mode
+                root.statusNote = "Refresh rate set to " + label
+            } else {
+                root.statusNote = "Failed to switch refresh rate"
+            }
+        }, function(err) {
+            root.statusNote = "Error: " + err
+        })
+    }
+
     function refreshStatus() {
         ctl.call("GetStatus", [], function(isRunning, ram, ip, apps) {
             root.running = !!isRunning
@@ -32,8 +47,10 @@ Page {
                 ctl.call("GetCameraMode", [], function(enabled) {
                     root.cameraAndroid = !!enabled
                 })
-                ctl.call("GetRefreshRate", [], function(hz) {
-                    root.highRefresh = (hz >= 90)
+                ctl.call("GetRefreshMode", [], function(mode) {
+                    var m = mode || "dynamic"
+                    root.refreshMode = m
+                    refreshCombo.currentIndex = (m === "60") ? 0 : ((m === "120") ? 2 : 1)
                 })
             } else {
                 root.cameraAndroid = false
@@ -154,26 +171,29 @@ Page {
                 text: "Android"
             }
 
-            TextSwitch {
-                text: "120 Hz display"
-                description: root.highRefresh
-                    ? "120 Hz • smoother scrolling and animations"
-                    : "60 Hz • saves battery"
-                checked: root.highRefresh
+            ComboBox {
+                id: refreshCombo
+                label: "Refresh rate"
                 enabled: root.running && !root.busy
-                onClicked: {
-                    var target = root.highRefresh ? 60 : 120
-                    root.statusNote = "Switching to " + target + " Hz..."
-                    ctl.call("SetRefreshRate", [target], function(ok) {
-                        if (ok) {
-                            root.highRefresh = (target === 120)
-                            root.statusNote = "Display set to " + target + " Hz"
-                        } else {
-                            root.statusNote = "Failed to switch refresh rate"
-                        }
-                    }, function(err) {
-                        root.statusNote = "Error: " + err
-                    })
+                currentIndex: (root.refreshMode === "60") ? 0 : ((root.refreshMode === "120") ? 2 : 1)
+                description: root.refreshMode === "60"
+                    ? "Locked 60 Hz • saves battery"
+                    : (root.refreshMode === "120"
+                        ? "Locked 120 Hz • maximum smoothness"
+                        : "Dynamic 60–120 Hz • balanced (recommended)")
+                menu: ContextMenu {
+                    MenuItem {
+                        text: "60 Hz (Battery)"
+                        onClicked: root.applyRefreshMode("60")
+                    }
+                    MenuItem {
+                        text: "Dynamic (60–120 Hz)"
+                        onClicked: root.applyRefreshMode("dynamic")
+                    }
+                    MenuItem {
+                        text: "120 Hz (Always smooth)"
+                        onClicked: root.applyRefreshMode("120")
+                    }
                 }
             }
 
