@@ -153,6 +153,11 @@ lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop hwservicemanager
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop persist.debug.wfd.enable 0
 # Hide Android bottom navigation bar (Sailfish handles app switching & gestures)
 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop qemu.hw.mainkeys 1
+# Sync host Sailfish OS timezone to Android (clock itself is shared via kernel)
+HOST_TZ="$(readlink -f /etc/localtime 2>/dev/null | sed 's|^.*/zoneinfo/||' || true)"
+if [ -n "$HOST_TZ" ] && [ -e "/usr/share/zoneinfo/$HOST_TZ" ]; then
+    lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop persist.sys.timezone "$HOST_TZ"
+fi
 
 # Start minimal Android 14 runtime helpers needed by system_server
 for svc in apexd memtrack installd suspend power hybrisdroid_health hybrisdroid_lineage_health hybrisdroid_lineage_touch hybrisdroid_vibrator hybrisdroid_sensors hybrisdroid_thermal hybrisdroid_gatekeeper hybrisdroid_keymaster hybrisdroid_keystore2 hybrisdroid_vold netd hybrisdroid_dnsresolver hybrisdroid_c2 hybrisdroid_omx hybrisdroid_swcodec hybrisdroid_hidl_memory hybrisdroid_mediametrics hybrisdroid_mediaextractor hybrisdroid_media hybrisdroid_audio audioserver lmkd hybrisdroid_allocator hybrisdroid_composer hybrisdroid_input surfaceflinger; do
