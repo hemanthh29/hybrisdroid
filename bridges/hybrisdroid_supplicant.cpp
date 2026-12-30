@@ -10,15 +10,29 @@
 
 #define LOG_TAG "hybrisdroid-supplicant"
 
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <memory>
+#include <mutex>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <aidl/android/hardware/wifi/supplicant/BnSupplicant.h>
 #include <aidl/android/hardware/wifi/supplicant/BnSupplicantStaIface.h>
 #include <aidl/android/hardware/wifi/supplicant/DebugLevel.h>
+#include <aidl/android/hardware/wifi/supplicant/ISupplicantStaIfaceCallback.h>
 #include <aidl/android/hardware/wifi/supplicant/IfaceInfo.h>
 #include <aidl/android/hardware/wifi/supplicant/IfaceType.h>
+#include <aidl/android/hardware/wifi/supplicant/KeyMgmtMask.h>
+#include <aidl/android/hardware/wifi/supplicant/SignalPollResult.h>
+#include <aidl/android/hardware/wifi/supplicant/StaIfaceCallbackState.h>
+#include <aidl/android/hardware/wifi/supplicant/StaIfaceReasonCode.h>
+#include <aidl/android/hardware/wifi/supplicant/SupplicantStateChangeData.h>
 #include <aidl/android/hardware/wifi/supplicant/SupplicantStatusCode.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
@@ -29,10 +43,97 @@ namespace {
 using ::aidl::android::hardware::wifi::supplicant::BnSupplicant;
 using ::aidl::android::hardware::wifi::supplicant::BnSupplicantStaIface;
 using ::aidl::android::hardware::wifi::supplicant::DebugLevel;
+using ::aidl::android::hardware::wifi::supplicant::ISupplicantStaIfaceCallback;
 using ::aidl::android::hardware::wifi::supplicant::IfaceInfo;
 using ::aidl::android::hardware::wifi::supplicant::IfaceType;
+using ::aidl::android::hardware::wifi::supplicant::KeyMgmtMask;
+using ::aidl::android::hardware::wifi::supplicant::SignalPollResult;
+using ::aidl::android::hardware::wifi::supplicant::StaIfaceCallbackState;
+using ::aidl::android::hardware::wifi::supplicant::StaIfaceReasonCode;
+using ::aidl::android::hardware::wifi::supplicant::SupplicantStateChangeData;
 using ::aidl::android::hardware::wifi::supplicant::SupplicantStatusCode;
 using ::ndk::ScopedAStatus;
+
+static constexpr const char* kWifiJsonPath = "/data/local/tmp/hybrisdroid_wifi.json";
+
+struct SailfishWifiConn {
+    bool connected = false;
+    std::string ssid;
+    std::string bssidStr;
+    std::array<uint8_t, 6> bssid = {{}};
+    int32_t freqMhz = 0;
+    int32_t rssiDbm = -55;
+};
+
+static std::string jsonExtractString(const std::string& s, const std::string& key, size_t startPos = 0) {
+    std::string pat = "\"" + key + "\":\"";
+    size_t p = s.find(pat, startPos);
+    if (p == std::string::npos) return "";
+    p += pat.size();
+    std::string out;
+    while (p < s.size() && s[p] != '"') {
+        if (s[p] == '\\' && p + 1 < s.size()) {
+            out.push_back(s[p + 1]);
+            p += 2;
+        } else {
+            out.push_back(s[p++]);
+        }
+    }
+    return out;
+}
+
+static int32_t jsonExtractInt(const std::string& s, const std::string& key, size_t startPos = 0, int32_t defVal = 0) {
+    std::string pat = "\"" + key + "\":";
+    size_t p = s.find(pat, startPos);
+    if (p == std::string::npos) return defVal;
+    p += pat.size();
+    return static_cast<int32_t>(std::strtol(s.c_str() + p, nullptr, 10));
+}
+
+static bool parseMac(const std::string& mac, std::array<uint8_t, 6>& out) {
+    unsigned int b[6] = {};
+    if (std::sscanf(mac.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x",
+                    &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+        return false;
+    }
+    for (int i = 0; i < 6; ++i) out[i] = static_cast<uint8_t>(b[i]);
+    return true;
+}
+
+static SailfishWifiConn readSailfishWifiConn() {
+    SailfishWifiConn res;
+    std::ifstream f(kWifiJsonPath);
+    if (!f) return res;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    std::string data = ss.str();
+    if (data.empty()) return res;
+
+    size_t connPos = data.find("\"connected\":{");
+    if (connPos == std::string::npos) return res;
+    size_t connEnd = data.find('}', connPos);
+    if (connEnd == std::string::npos) return res;
+    std::string connObj = data.substr(connPos, connEnd - connPos + 1);
+
+    std::string state = jsonExtractString(connObj, "wpa_state");
+    if (state != "COMPLETED") return res;
+    res.ssid = jsonExtractString(connObj, "ssid");
+    res.bssidStr = jsonExtractString(connObj, "bssid");
+    if (res.ssid.empty() || !parseMac(res.bssidStr, res.bssid)) return res;
+    res.freqMhz = jsonExtractInt(connObj, "freq", 0, 0);
+    res.connected = true;
+
+    // Look up live RSSI for connected BSSID in networks[]
+    size_t bpos = data.find("\"bssid\":\"" + res.bssidStr + "\"", connEnd);
+    if (bpos != std::string::npos) {
+        size_t objEnd = data.find('}', bpos);
+        if (objEnd != std::string::npos) {
+            std::string netObj = data.substr(bpos, objEnd - bpos + 1);
+            res.rssiDbm = jsonExtractInt(netObj, "rssi", 0, res.rssiDbm);
+        }
+    }
+    return res;
+}
 
 static ScopedAStatus unsupported() {
     return ScopedAStatus::fromServiceSpecificError(
@@ -40,7 +141,90 @@ static ScopedAStatus unsupported() {
 }
 
 class HdSupplicantStaIface : public BnSupplicantStaIface {
+   private:
+    std::mutex mMu;
+    std::shared_ptr<ISupplicantStaIfaceCallback> mCb;
+    std::atomic<bool> mRunning{false};
+    std::thread mPollThread;
+    bool mLastConnected = false;
+    std::string mLastSsid;
+    std::string mLastBssidStr;
+    std::array<uint8_t, 6> mLastBssid = {{}};
+    int32_t mLastFreq = 0;
+    int32_t mLastRssi = -55;
+
+    void emitState(const std::shared_ptr<ISupplicantStaIfaceCallback>& cb,
+                   StaIfaceCallbackState st,
+                   const SailfishWifiConn& conn) {
+        if (!cb) return;
+        SupplicantStateChangeData d;
+        d.newState = st;
+        d.id = 0;
+        d.ssid.assign(conn.ssid.begin(), conn.ssid.end());
+        d.bssid = conn.bssid;
+        d.keyMgmtMask = KeyMgmtMask::WPA_PSK;
+        d.frequencyMhz = conn.freqMhz;
+        d.filsHlpSent = false;
+        cb->onSupplicantStateChanged(d);
+    }
+
+    void pollLoop() {
+        // Let WifiService finish bringing ClientModeImpl into DisconnectedState first.
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        while (mRunning.load()) {
+            SailfishWifiConn conn = readSailfishWifiConn();
+            std::shared_ptr<ISupplicantStaIfaceCallback> cb;
+            bool changed = false;
+            bool becameConnected = false;
+            bool becameDisconnected = false;
+            std::array<uint8_t, 6> prevBssid = {{}};
+            {
+                std::lock_guard<std::mutex> lk(mMu);
+                cb = mCb;
+                prevBssid = mLastBssid;
+                if (conn.connected && (!mLastConnected || conn.ssid != mLastSsid || conn.bssidStr != mLastBssidStr)) {
+                    changed = true;
+                    becameConnected = true;
+                } else if (!conn.connected && mLastConnected) {
+                    changed = true;
+                    becameDisconnected = true;
+                }
+                if (conn.connected) {
+                    mLastConnected = true;
+                    mLastSsid = conn.ssid;
+                    mLastBssidStr = conn.bssidStr;
+                    mLastBssid = conn.bssid;
+                    mLastFreq = conn.freqMhz;
+                    mLastRssi = conn.rssiDbm;
+                } else {
+                    mLastConnected = false;
+                    mLastSsid.clear();
+                    mLastBssidStr.clear();
+                }
+            }
+            if (cb && changed) {
+                if (becameConnected) {
+                    ALOGI("reporting connected ssid=%s bssid=%s freq=%d rssi=%d",
+                          conn.ssid.c_str(), conn.bssidStr.c_str(), conn.freqMhz, conn.rssiDbm);
+                    emitState(cb, StaIfaceCallbackState::ASSOCIATED, conn);
+                    emitState(cb, StaIfaceCallbackState::COMPLETED, conn);
+                } else if (becameDisconnected) {
+                    ALOGI("reporting disconnected");
+                    std::vector<uint8_t> bvec(prevBssid.begin(), prevBssid.end());
+                    SailfishWifiConn empty;
+                    emitState(cb, StaIfaceCallbackState::DISCONNECTED, empty);
+                    cb->onDisconnected(bvec, false, StaIfaceReasonCode::DEAUTH_LEAVING);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+    }
+
    public:
+    ~HdSupplicantStaIface() override {
+        mRunning.store(false);
+        if (mPollThread.joinable()) mPollThread.join();
+    }
     ::ndk::ScopedAStatus addDppPeerUri(const std::string& in_uri, int32_t* _aidl_return) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus addExtRadioWork(const std::string& in_name, int32_t in_freqInMhz, int32_t in_timeoutInSec, int32_t* _aidl_return) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus addNetwork(std::shared_ptr<::aidl::android::hardware::wifi::supplicant::ISupplicantStaNetwork>* _aidl_return) override { return ScopedAStatus::ok(); }
@@ -54,7 +238,7 @@ class HdSupplicantStaIface : public BnSupplicantStaIface {
     ::ndk::ScopedAStatus generateSelfDppConfiguration(const std::string& in_ssid, const std::vector<uint8_t>& in_privEcKey) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus getConnectionCapabilities(::aidl::android::hardware::wifi::supplicant::ConnectionCapabilities* _aidl_return) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus getConnectionMloLinksInfo(::aidl::android::hardware::wifi::supplicant::MloLinksInfo* _aidl_return) override { return ScopedAStatus::ok(); }
-    ::ndk::ScopedAStatus getKeyMgmtCapabilities(::aidl::android::hardware::wifi::supplicant::KeyMgmtMask* _aidl_return) override { *_aidl_return = static_cast<::aidl::android::hardware::wifi::supplicant::KeyMgmtMask>(0); return ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getKeyMgmtCapabilities(::aidl::android::hardware::wifi::supplicant::KeyMgmtMask* _aidl_return) override { *_aidl_return = static_cast<KeyMgmtMask>(static_cast<int32_t>(KeyMgmtMask::WPA_PSK) | static_cast<int32_t>(KeyMgmtMask::NONE) | static_cast<int32_t>(KeyMgmtMask::SAE)); return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus getMacAddress(std::vector<uint8_t>* _aidl_return) override { *_aidl_return = {0x02, 0x48, 0x79, 0x62, 0x72, 0x01}; return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus getName(std::string* _aidl_return) override { *_aidl_return = "wlan0"; return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus getNetwork(int32_t in_id, std::shared_ptr<::aidl::android::hardware::wifi::supplicant::ISupplicantStaNetwork>* _aidl_return) override { return ScopedAStatus::ok(); }
@@ -69,7 +253,20 @@ class HdSupplicantStaIface : public BnSupplicantStaIface {
     ::ndk::ScopedAStatus listNetworks(std::vector<int32_t>* _aidl_return) override { _aidl_return->clear(); return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus reassociate() override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus reconnect() override { return ScopedAStatus::ok(); }
-    ::ndk::ScopedAStatus registerCallback(const std::shared_ptr<::aidl::android::hardware::wifi::supplicant::ISupplicantStaIfaceCallback>& in_callback) override { return ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus registerCallback(const std::shared_ptr<::aidl::android::hardware::wifi::supplicant::ISupplicantStaIfaceCallback>& in_callback) override {
+        {
+            std::lock_guard<std::mutex> lk(mMu);
+            mCb = in_callback;
+            mLastConnected = false;
+            mLastSsid.clear();
+            mLastBssidStr.clear();
+        }
+        if (!mRunning.exchange(true)) {
+            mPollThread = std::thread(&HdSupplicantStaIface::pollLoop, this);
+        }
+        ALOGI("registerCallback()");
+        return ScopedAStatus::ok();
+    }
     ::ndk::ScopedAStatus setQosPolicyFeatureEnabled(bool in_enable) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus sendQosPolicyResponse(int32_t in_qosPolicyRequestId, bool in_morePolicies, const std::vector<::aidl::android::hardware::wifi::supplicant::QosPolicyStatus>& in_qosPolicyStatusList) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus removeAllQosPolicies() override { return ScopedAStatus::ok(); }
@@ -102,7 +299,20 @@ class HdSupplicantStaIface : public BnSupplicantStaIface {
     ::ndk::ScopedAStatus stopDppInitiator() override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus stopDppResponder(int32_t in_ownBootstrapId) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus stopRxFilter() override { return ScopedAStatus::ok(); }
-    ::ndk::ScopedAStatus getSignalPollResults(std::vector<::aidl::android::hardware::wifi::supplicant::SignalPollResult>* _aidl_return) override { return ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getSignalPollResults(std::vector<::aidl::android::hardware::wifi::supplicant::SignalPollResult>* _aidl_return) override {
+        _aidl_return->clear();
+        std::lock_guard<std::mutex> lk(mMu);
+        if (mLastConnected) {
+            SignalPollResult r;
+            r.linkId = 0;
+            r.currentRssiDbm = mLastRssi;
+            r.txBitrateMbps = 100;
+            r.rxBitrateMbps = 100;
+            r.frequencyMhz = mLastFreq;
+            _aidl_return->push_back(r);
+        }
+        return ScopedAStatus::ok();
+    }
     ::ndk::ScopedAStatus addQosPolicyRequestForScs(const std::vector<::aidl::android::hardware::wifi::supplicant::QosPolicyScsData>& in_qosPolicyData, std::vector<::aidl::android::hardware::wifi::supplicant::QosPolicyScsRequestStatus>* _aidl_return) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus removeQosPolicyForScs(const std::vector<uint8_t>& in_scsPolicyIds, std::vector<::aidl::android::hardware::wifi::supplicant::QosPolicyScsRequestStatus>* _aidl_return) override { return ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus configureMscs(const ::aidl::android::hardware::wifi::supplicant::MscsParams& in_params) override { return ScopedAStatus::ok(); }
