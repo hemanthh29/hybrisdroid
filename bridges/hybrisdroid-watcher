@@ -394,12 +394,11 @@ def main() -> int:
                 elif vis in (1, 2, 4, 5):
                     minimized_pkg = ""
                     if _mce_get("get_display_status", "on") == "on" and _mce_get("get_tklock_mode", "unlocked") == "unlocked":
+                        subprocess.run([WM_BIN, "raise", vpkg, vpkg], check=False, timeout=2)
                         subprocess.run(
                             LXC + ["/system/bin/input", "keyevent", "224"],  # KEYCODE_WAKEUP
                             check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                         )
-                        time.sleep(0.18)
-                        subprocess.run([WM_BIN, "raise", vpkg, vpkg], check=False, timeout=2)
                         print(f"hybrisdroid-watcher: {vpkg} vis={vis} (restored) -> KEYCODE_WAKEUP + raise", flush=True)
                 continue
             if HOME_RE.search(line):
