@@ -25,6 +25,7 @@ cat > "$WORK/res/values/dimens.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <dimen name="status_bar_height">${PORTRAIT_PX}px</dimen>
+    <dimen name="status_bar_height_default">${PORTRAIT_PX}px</dimen>
     <dimen name="status_bar_height_portrait">${PORTRAIT_PX}px</dimen>
     <dimen name="status_bar_height_landscape">28dp</dimen>
 </resources>
