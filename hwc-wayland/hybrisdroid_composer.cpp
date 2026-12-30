@@ -91,8 +91,21 @@ class HybrisDroidComposerHal final : public ComposerHal {
         strncpy(mInputAddr.sun_path, kInputSocket, sizeof(mInputAddr.sun_path) - 1);
 
         mWl.setBufferReleaseCallback([this](uint32_t buf_id) {
-            mWl.untrackBuffer(buf_id);
-            mWl.destroyBuffer(buf_id);
+            bool cached = false;
+            {
+                std::lock_guard<std::mutex> lock(mBufCacheMutex);
+                for (auto& kv : mBufCache) {
+                    if (kv.second.bufId == buf_id) {
+                        kv.second.inFlight = false;
+                        cached = true;
+                        break;
+                    }
+                }
+            }
+            if (!cached) {
+                mWl.untrackBuffer(buf_id);
+                mWl.destroyBuffer(buf_id);
+            }
         });
         mWl.setTouchCallback([this](const hybrisdroid::wl::TouchEvent& ev) {
             if (mInputFd < 0 || ev.type == hybrisdroid::wl::TouchEvent::FRAME) return;
@@ -117,7 +130,9 @@ class HybrisDroidComposerHal final : public ComposerHal {
     std::string dumpDebugInfo() override {
         return std::string("HybrisDroid Composer@2.1 (android_wlegl v2, connected=") +
                (mWl.isConnected() ? "true" : "false") + ", frames=" +
-               std::to_string(mFramesPresented.load()) + ")\n";
+               std::to_string(mFramesPresented.load()) + ", cache_hits=" +
+               std::to_string(mCacheHits.load()) + ", cache_misses=" +
+               std::to_string(mCacheMisses.load()) + ")\n";
     }
 
     void registerEventCallback(EventCallback* callback) override {
@@ -280,8 +295,7 @@ class HybrisDroidComposerHal final : public ComposerHal {
         }
         std::lock_guard<std::mutex> lock(mStateMutex);
         if (mPendingAcquireFence >= 0) ::close(mPendingAcquireFence);
-        mPendingAcquireFence = (acquireFence >= 0) ? ::dup(acquireFence) : -1;
-        if (acquireFence >= 0) ::close(acquireFence);
+        mPendingAcquireFence = acquireFence;
         mClientTarget = target;
         return Error::NONE;
     }
@@ -376,11 +390,9 @@ class HybrisDroidComposerHal final : public ComposerHal {
         if (mWl.isFrozen() || !mWl.hasActiveSurface()) {
             return Error::NONE;
         }
-        uint32_t buf_id = mWl.createAndroidBuffer(
-            fds, target->numFds, ints, target->numInts,
-            width, height, stride, format, kGrallocUsageHwRender);
+        uint32_t buf_id = getOrCreateWlBuffer(fds, target->numFds, ints, target->numInts,
+                                              width, height, stride, format, frame);
         if (buf_id) {
-            mWl.trackBuffer(buf_id);
             mWl.attachAndCommit(buf_id, width, height);
         } else {
             ALOGE("android_wlegl createAndroidBuffer failed on frame %" PRIu64, frame);
@@ -469,6 +481,10 @@ class HybrisDroidComposerHal final : public ComposerHal {
 
     bool connectWayland() {
         if (mWl.isConnected()) return true;
+        {
+            std::lock_guard<std::mutex> lock(mBufCacheMutex);
+            mBufCache.clear();
+        }
         mWl.setWindowCloseCallback([this](const std::string& app_id) {
             ALOGI("HybrisDroidClose: %s", app_id.c_str());
             mWl.forgetWindow(app_id);
@@ -487,6 +503,85 @@ class HybrisDroidComposerHal final : public ComposerHal {
         }
         return true;
     }
+
+    struct BufCacheKey {
+        uint64_t dev = 0;
+        uint64_t ino = 0;
+        int32_t width = 0;
+        int32_t height = 0;
+        int32_t stride = 0;
+        int32_t format = 0;
+        bool operator<(const BufCacheKey& o) const {
+            if (ino != o.ino) return ino < o.ino;
+            if (dev != o.dev) return dev < o.dev;
+            if (width != o.width) return width < o.width;
+            if (height != o.height) return height < o.height;
+            if (stride != o.stride) return stride < o.stride;
+            return format < o.format;
+        }
+    };
+    struct CachedWlBuf {
+        uint32_t bufId = 0;
+        uint64_t lastUsed = 0;
+        bool inFlight = false;
+    };
+    static constexpr size_t kMaxCachedBuffers = 8;
+
+    uint32_t getOrCreateWlBuffer(const int* fds, int num_fds,
+                                 const int32_t* ints, int num_ints,
+                                 int32_t width, int32_t height,
+                                 int32_t stride, int32_t format, uint64_t frame) {
+        struct stat st{};
+        bool haveKey = (fds[0] >= 0 && ::fstat(fds[0], &st) == 0 && st.st_ino != 0);
+        BufCacheKey key{};
+        if (haveKey) {
+            key = {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino),
+                   width, height, stride, format};
+            std::lock_guard<std::mutex> lock(mBufCacheMutex);
+            auto it = mBufCache.find(key);
+            if (it != mBufCache.end()) {
+                it->second.lastUsed = frame;
+                it->second.inFlight = true;
+                mCacheHits.fetch_add(1, std::memory_order_relaxed);
+                return it->second.bufId;
+            }
+        }
+        mCacheMisses.fetch_add(1, std::memory_order_relaxed);
+        uint32_t buf_id = mWl.createAndroidBuffer(
+            fds, num_fds, ints, num_ints,
+            width, height, stride, format, kGrallocUsageHwRender);
+        if (!buf_id) return 0;
+        mWl.trackBuffer(buf_id);
+        if (haveKey) {
+            std::vector<uint32_t> toDestroy;
+            {
+                std::lock_guard<std::mutex> lock(mBufCacheMutex);
+                while (mBufCache.size() >= kMaxCachedBuffers) {
+                    auto victim = mBufCache.end();
+                    for (auto it = mBufCache.begin(); it != mBufCache.end(); ++it) {
+                        if (!it->second.inFlight &&
+                            (victim == mBufCache.end() || it->second.lastUsed < victim->second.lastUsed)) {
+                            victim = it;
+                        }
+                    }
+                    if (victim == mBufCache.end()) break;
+                    toDestroy.push_back(victim->second.bufId);
+                    mBufCache.erase(victim);
+                }
+                mBufCache[key] = CachedWlBuf{buf_id, frame, true};
+            }
+            for (uint32_t id : toDestroy) {
+                mWl.untrackBuffer(id);
+                mWl.destroyBuffer(id);
+            }
+        }
+        return buf_id;
+    }
+
+    std::mutex mBufCacheMutex;
+    std::map<BufCacheKey, CachedWlBuf> mBufCache;
+    std::atomic<uint64_t> mCacheHits{0};
+    std::atomic<uint64_t> mCacheMisses{0};
 
     std::mutex mCallbackMutex;
     EventCallback* mCallback = nullptr;
