@@ -196,8 +196,6 @@ lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardwa
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.fingerprint.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_perms.xml vendor/etc/permissions/android.hardware.location.gps.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/hybrisdroid_default_perms.xml product/etc/default-permissions/hybrisdroid-gms.xml none bind,ro,create=file,optional 0 0
-# Optional static RRO reserving Sailfish cutout height in portrait status bar (no landscape black bars)
-lxc.mount.entry = $OVL_DIR/hybrisdroid-statusbar.apk product/overlay/HybrisDroidStatusBar.apk none bind,ro,create=file,optional 0 0
 # Mask vendor FrameworksResCommon.apk (enables config_enableWifiDisplay=true without wifi.direct)
 lxc.mount.entry = $OVL_DIR/coldboot_done vendor/overlay/FrameworksResCommon.apk none bind,ro,create=file,optional 0 0
 # Mask odm OPlusFrameworksResTarget.apk (removes bare-metal DisplayCutout strip in
@@ -347,6 +345,26 @@ if mounts:
         f.write("\n# Device-profile disabled HW/SW codecs (auto-generated)\n")
         f.writelines(mounts)
 PY
+fi
+
+# Multi-device cutout clearance: auto-detect top cutout height (px) from
+# Sailfish dconf /desktop/sailfish/silica/cutouts (fallback: CUTOUT_TOP_PX in
+# profiles/<device>.conf). Install HybrisDroidStatusBar.apk into the container
+# product_merged overlay ONLY when cutout_top > 0 (flat-bezel devices keep
+# Android's compact status bar).
+CUTOUT_PX="$(su - "${HOST_USER:-defaultuser}" -c "dconf read /desktop/sailfish/silica/cutouts" 2>/dev/null \
+    | python3 -c "import ast,sys; s=sys.stdin.read().strip(); rects=ast.literal_eval(s) if s else []; print(max((int(r[1])+int(r[3]) for r in rects if len(r)>=4 and int(r[1])==0), default=0))" 2>/dev/null || true)"
+if ! echo "${CUTOUT_PX:-}" | grep -Eq '^[0-9]+$'; then
+    CUTOUT_PX="${CUTOUT_TOP_PX:-0}"
+fi
+mkdir -p "$CONTAINER_ROOT/gapps/product/overlay"
+if [ "$CUTOUT_PX" -gt 0 ] && [ -f "$OVL_DIR/hybrisdroid-statusbar.apk" ]; then
+    cp -f "$OVL_DIR/hybrisdroid-statusbar.apk" "$CONTAINER_ROOT/gapps/product/overlay/HybrisDroidStatusBar.apk"
+    chmod 644 "$CONTAINER_ROOT/gapps/product/overlay/HybrisDroidStatusBar.apk"
+    echo "hybrisdroid-setup: enabled HybrisDroidStatusBar.apk (cutout_top=${CUTOUT_PX}px)"
+elif [ "$CUTOUT_PX" -eq 0 ]; then
+    rm -f "$CONTAINER_ROOT/gapps/product/overlay/HybrisDroidStatusBar.apk"
+    echo "hybrisdroid-setup: no top cutout detected (skipping HybrisDroidStatusBar.apk)"
 fi
 
 echo "hybrisdroid-setup: generated $LXC_DIR/config"
