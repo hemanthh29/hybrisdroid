@@ -211,6 +211,16 @@ class Client {
         mFrozen = frozen;
     }
 
+    bool activateExistingWindow(const std::string& app_id) {
+        std::lock_guard<std::mutex> lock(mSendMu);
+        auto it = mWindows.find(app_id);
+        if (it == mWindows.end()) return false;
+        mActiveSurfaceId = it->second.surface_id;
+        mActiveAppId = app_id;
+        mFrozen = false;
+        return true;
+    }
+
     uint32_t raiseWindow(const std::string& app_id, const std::string& title) {
         closeWindow(app_id);
         uint32_t s = ensureWindow(app_id, title);
@@ -642,16 +652,13 @@ class Client {
                     if (it != mExtSurfToApp.end()) {
                         auto wit = mWindows.find(it->second);
                         if (wit != mWindows.end() && wit->second.surface_id != mActiveSurfaceId) {
-                            mActiveSurfaceId = wit->second.surface_id;
-                            mActiveAppId = it->second;
-                            target_surf = mActiveSurfaceId;
-                            mFrozen = false;
+                            target_surf = wit->second.surface_id;
                             focused_app = it->second;
                         }
                     }
                 }
                 if (!focused_app.empty()) {
-                    ALOGI("wl_wire: onscreen_visibility=1 switched active window -> app=%s surf=%u",
+                    ALOGI("wl_wire: onscreen_visibility=1 requesting switch -> app=%s surf=%u",
                           focused_app.c_str(), target_surf);
                     if (mOnWindowFocus) mOnWindowFocus(focused_app);
                 }
@@ -708,15 +715,12 @@ class Client {
                     if (touch_surf && touch_surf != mActiveSurfaceId) {
                         auto it = mSurfToApp.find(touch_surf);
                         if (it != mSurfToApp.end()) {
-                            mActiveSurfaceId = touch_surf;
-                            mActiveAppId = it->second;
-                            mFrozen = false;
                             focused_app = it->second;
                         }
                     }
                 }
                 if (!focused_app.empty()) {
-                    ALOGI("wl_wire: wl_touch.down switched active window -> app=%s surf=%u",
+                    ALOGI("wl_wire: wl_touch.down requesting switch -> app=%s surf=%u",
                           focused_app.c_str(), touch_surf);
                     if (mOnWindowFocus) mOnWindowFocus(focused_app);
                 }

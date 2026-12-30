@@ -390,6 +390,19 @@ class HybrisDroidComposerHal final : public ComposerHal {
         if (mWl.isFrozen() || !mWl.hasActiveSurface()) {
             return Error::NONE;
         }
+        // Hold commits during a Recents card switch until Android's task
+        // matches the newly tapped card (safety timeout prevents deadlock).
+        {
+            std::lock_guard<std::mutex> lock(mFocusGateMu);
+            if (!mAwaitingFocusApp.empty()) {
+                auto elapsed = std::chrono::steady_clock::now() - mFocusGateSince;
+                if (elapsed < std::chrono::milliseconds(800)) {
+                    return Error::NONE;
+                }
+                ALOGW("focus gate timeout for %s — resuming commits", mAwaitingFocusApp.c_str());
+                mAwaitingFocusApp.clear();
+            }
+        }
         uint32_t buf_id = getOrCreateWlBuffer(fds, target->numFds, ints, target->numInts,
                                               width, height, stride, format, frame);
         if (buf_id) {
@@ -490,11 +503,13 @@ class HybrisDroidComposerHal final : public ComposerHal {
             mWl.forgetWindow(app_id);
         });
         mWl.setWindowFocusCallback([this](const std::string& app_id) {
-            ALOGI("HybrisDroidFocus: %s", app_id.c_str());
-            std::lock_guard<std::mutex> lock(mCallbackMutex);
-            if (mCallback) {
-                mCallback->onRefresh(kPrimaryDisplay);
+            {
+                std::lock_guard<std::mutex> lock(mFocusGateMu);
+                if (mAwaitingFocusApp == app_id) return;
+                mAwaitingFocusApp = app_id;
+                mFocusGateSince = std::chrono::steady_clock::now();
             }
+            ALOGI("HybrisDroidFocus: %s", app_id.c_str());
         });
         if (!mWl.connect(kWaylandSocket)) {
             ALOGW("Lipstick socket %s unavailable; staying headless for now", kWaylandSocket);
@@ -590,6 +605,10 @@ class HybrisDroidComposerHal final : public ComposerHal {
     std::atomic<uint64_t> mCacheHits{0};
     std::atomic<uint64_t> mCacheMisses{0};
 
+    std::mutex mFocusGateMu;
+    std::string mAwaitingFocusApp;
+    std::chrono::steady_clock::time_point mFocusGateSince{};
+
     std::mutex mCallbackMutex;
     EventCallback* mCallback = nullptr;
 
@@ -657,6 +676,19 @@ class HybrisDroidComposerHal final : public ComposerHal {
                         // Force SurfaceFlinger to immediately attach a buffer to the new
                         // wl_surface even if the Android app is idle (Wayland won't map a
                         // bufferless surface).
+                        std::lock_guard<std::mutex> lock(mCallbackMutex);
+                        if (mCallback) {
+                            mCallback->onRefresh(kPrimaryDisplay);
+                        }
+                    }
+                } else if (cmd.rfind("COMMIT_OK ", 0) == 0) {
+                    std::string app_id = cmd.substr(10);
+                    if (!app_id.empty()) {
+                        mWl.activateExistingWindow(app_id);
+                        {
+                            std::lock_guard<std::mutex> lock(mFocusGateMu);
+                            mAwaitingFocusApp.clear();
+                        }
                         std::lock_guard<std::mutex> lock(mCallbackMutex);
                         if (mCallback) {
                             mCallback->onRefresh(kPrimaryDisplay);
