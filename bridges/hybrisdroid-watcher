@@ -371,8 +371,11 @@ def main() -> int:
         assert proc.stdout is not None
         for line in proc.stdout:
             if HOME_RE.search(line):
-                print("hybrisdroid-watcher: Android HOME -> hiding active card to return to Sailfish", flush=True)
+                pkg_to_close = active_app_state.get("pkg", "")
+                print(f"hybrisdroid-watcher: Android HOME -> closing active card ({pkg_to_close or 'none'}) to return to Sailfish", flush=True)
                 subprocess.run([WM_BIN, "freeze"], check=False)
+                if pkg_to_close and PKG_RE.match(pkg_to_close):
+                    subprocess.run([WM_BIN, "close", pkg_to_close], check=False)
                 active_app_state["pkg"] = ""
                 last_pkg = ""
                 continue
