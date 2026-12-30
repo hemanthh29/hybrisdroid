@@ -76,13 +76,6 @@ public final class HybrisDroidInput {
     private int cachedRotation = 0;
     private long lastRotationCheckMs = 0;
     private int eventCount = 0;
-    // Smart edge-swipe -> KEYCODE_BACK (lower-half inward swipe; leaves upper edge for Sailfish peek)
-    private boolean edgeCandidate = false;
-    private boolean edgeFromLeft = false;
-    private float edgeStartX = 0.0f;
-    private float edgeStartY = 0.0f;
-    private long edgeStartTimeMs = 0;
-    private boolean edgeBackFired = false;
     private final LinkedHashMap<Integer, Pointer> active = new LinkedHashMap<>();
     private long downTimeMs = 0;
     // Reusable scratch arrays to avoid per-move allocations at 120 Hz
@@ -317,14 +310,6 @@ public final class HybrisDroidInput {
         return mapped;
     }
 
-    private float activeDisplayW(int rot) {
-        return (rot == 1 || rot == 3) ? panelH : panelW;
-    }
-
-    private float activeDisplayH(int rot) {
-        return (rot == 1 || rot == 3) ? panelW : panelH;
-    }
-
     private void handlePacket(int type, int id, long wlTimeMs, float x, float y) {
         switch (type) {
             case TYPE_KEY: {
@@ -336,29 +321,9 @@ public final class HybrisDroidInput {
                 if (active.isEmpty()) {
                     long evTime = mapEventTimeMs(wlTimeMs, true);
                     downTimeMs = evTime;
-                    int rot = getDisplayRotation(true);
-                    float w = activeDisplayW(rot);
-                    float h = activeDisplayH(rot);
-                    float rx = (rot == 1) ? y : (rot == 2 ? panelW - x : (rot == 3 ? panelH - y : x));
-                    float ry = (rot == 1) ? panelW - x : (rot == 2 ? panelH - y : (rot == 3 ? x : y));
-                    float edgeZone = Math.max(48.0f, w * 0.055f);
-                    edgeBackFired = false;
-                    edgeStartX = rx;
-                    edgeStartY = ry;
-                    edgeStartTimeMs = evTime;
-                    if (ry >= h * 0.45f && rx <= edgeZone) {
-                        edgeCandidate = true;
-                        edgeFromLeft = true;
-                    } else if (ry >= h * 0.45f && rx >= w - edgeZone) {
-                        edgeCandidate = true;
-                        edgeFromLeft = false;
-                    } else {
-                        edgeCandidate = false;
-                    }
                     active.put(id, new Pointer(id, slot, x, y));
                     inject(MotionEvent.ACTION_DOWN, evTime, 0);
                 } else {
-                    edgeCandidate = false;
                     long evTime = mapEventTimeMs(wlTimeMs, false);
                     active.put(id, new Pointer(id, slot, x, y));
                     inject(MotionEvent.ACTION_POINTER_DOWN, evTime, indexOf(id));
@@ -370,45 +335,15 @@ public final class HybrisDroidInput {
                 if (p != null) {
                     p.x = x;
                     p.y = y;
-                    long evTime = mapEventTimeMs(wlTimeMs, false);
-                    if (edgeCandidate && !edgeBackFired && active.size() == 1) {
-                        int rot = cachedRotation;
-                        float w = activeDisplayW(rot);
-                        float rx = (rot == 1) ? y : (rot == 2 ? panelW - x : (rot == 3 ? panelH - y : x));
-                        float ry = (rot == 1) ? panelW - x : (rot == 2 ? panelH - y : (rot == 3 ? x : y));
-                        float dx = edgeFromLeft ? (rx - edgeStartX) : (edgeStartX - rx);
-                        float dy = Math.abs(ry - edgeStartY);
-                        long dt = evTime - edgeStartTimeMs;
-                        float trigger = Math.max(80.0f, w * 0.09f);
-                        if (dt > 450 || dy > trigger * 0.9f || dx < -24.0f) {
-                            edgeCandidate = false;
-                        } else if (dx >= trigger && dy < dx * 0.65f) {
-                            edgeBackFired = true;
-                            edgeCandidate = false;
-                            inject(MotionEvent.ACTION_CANCEL, evTime, 0);
-                            injectKey(KeyEvent.KEYCODE_BACK);
-                            Log.i(TAG, "edge-swipe BACK (" + (edgeFromLeft ? "left" : "right") + ")");
-                            break;
-                        }
-                    }
-                    if (!edgeBackFired) {
-                        inject(MotionEvent.ACTION_MOVE, evTime, 0);
-                    }
+                    inject(MotionEvent.ACTION_MOVE, mapEventTimeMs(wlTimeMs, false), 0);
                 }
                 break;
             }
             case TYPE_UP: {
                 int idx = indexOf(id);
                 if (idx >= 0) {
-                    if (edgeBackFired && active.size() == 1) {
-                        edgeBackFired = false;
-                        edgeCandidate = false;
-                        active.remove(id);
-                        break;
-                    }
                     long evTime = mapEventTimeMs(wlTimeMs, false);
                     if (active.size() == 1) {
-                        edgeCandidate = false;
                         inject(MotionEvent.ACTION_UP, evTime, 0);
                     } else {
                         inject(MotionEvent.ACTION_POINTER_UP, evTime, idx);
@@ -418,8 +353,6 @@ public final class HybrisDroidInput {
                 break;
             }
             case TYPE_CANCEL: {
-                edgeCandidate = false;
-                edgeBackFired = false;
                 if (!active.isEmpty()) {
                     inject(MotionEvent.ACTION_CANCEL, mapEventTimeMs(wlTimeMs, false), 0);
                     active.clear();

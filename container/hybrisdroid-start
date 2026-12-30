@@ -239,6 +239,7 @@ fi
             for op in COARSE_LOCATION FINE_LOCATION MONITOR_LOCATION MONITOR_HIGH_POWER_LOCATION; do
                 lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/appops set com.google.android.gms "$op" allow >/dev/null 2>&1 || true
             done
+            lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/appops set org.hybrisdroid.home SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
             break
         fi
         sleep 1

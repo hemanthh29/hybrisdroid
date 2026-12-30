@@ -21,6 +21,8 @@ Event sources:
 import os
 import re
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -226,8 +228,25 @@ def main() -> int:
             if not stop_event.is_set():
                 time.sleep(2.0)
 
+    def send_android_key(keycode: int) -> None:
+        try:
+            pid = subprocess.check_output(
+                ["lxc-info", "-P", LXC_BASE, "-n", LXC_NAME, "-p", "-H"],
+                text=True, stderr=subprocess.DEVNULL, timeout=1,
+            ).strip()
+            if not pid.isdigit():
+                return
+            pkt = struct.pack("<IIIff", 5, keycode, 0, 0.0, 0.0)
+            tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            try:
+                tx.sendto(pkt, f"/proc/{pid}/root/dev/socket/hybrisdroid_input")
+            finally:
+                tx.close()
+        except Exception:
+            pass
+
     # ---- Persistent logcat watcher for Android -> Sailfish (zero polling) ----
-    pat = re.compile(r"\b(BRIGHT|BMODE|NIGHT|TIME):([0-9]+)\b")
+    pat = re.compile(r"\b(BRIGHT|BMODE|NIGHT|TIME):([0-9]+)\b|\b(BACK)\b")
 
     def watch_android_settings() -> None:
         while not stop_event.is_set():
@@ -244,6 +263,9 @@ def main() -> int:
                         break
                     m = pat.search(line)
                     if not m:
+                        continue
+                    if m.group(3) == "BACK":
+                        send_android_key(4)
                         continue
                     kind, val = m.group(1), m.group(2)
                     if kind == "BRIGHT":

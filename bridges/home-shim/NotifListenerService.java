@@ -9,6 +9,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.database.ContentObserver;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,7 +19,13 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,6 +52,8 @@ public class NotifListenerService extends NotificationListenerService {
     private ContentObserver brightnessModeObserver;
     private ContentObserver nightModeObserver;
     private ContentObserver timeFormatObserver;
+    private WindowManager backWm;
+    private View backPill;
 
     private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
     private static final Map<String, PendingIntent> ID_TO_INTENT = new ConcurrentHashMap<>();
@@ -147,7 +158,99 @@ public class NotifListenerService extends NotificationListenerService {
         } catch (Throwable t) {
             Log.w(SETTINGS_TAG, "failed to register settings observers: " + t);
         }
+        setupFloatingBackPill();
         Log.i(TAG, "READY");
+    }
+
+    private void setupFloatingBackPill() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                if (backPill != null || !Settings.canDrawOverlays(this)) return;
+                backWm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (backWm == null) return;
+                DisplayMetrics dm = getResources().getDisplayMetrics();
+                final int sizePx = Math.round(40 * dm.density);
+                final int marginPx = Math.round(10 * dm.density);
+
+                TextView pill = new TextView(this);
+                pill.setText("\u2039");
+                pill.setTextColor(Color.WHITE);
+                pill.setTextSize(26);
+                pill.setGravity(Gravity.CENTER);
+                pill.setIncludeFontPadding(false);
+                pill.setPadding(0, 0, 0, Math.round(2 * dm.density));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setShape(GradientDrawable.OVAL);
+                bg.setColor(0x66000000);
+                bg.setStroke(Math.max(1, Math.round(1 * dm.density)), 0x55FFFFFF);
+                pill.setBackground(bg);
+
+                final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        sizePx, sizePx,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.x = dm.widthPixels - sizePx - marginPx;
+                lp.y = (int) (dm.heightPixels * 0.72f);
+
+                pill.setOnTouchListener(new View.OnTouchListener() {
+                    private int startX, startY;
+                    private float rawX0, rawY0;
+                    private boolean dragging = false;
+                    private long downAt = 0;
+
+                    @Override
+                    public boolean onTouch(View v, MotionEvent ev) {
+                        switch (ev.getActionMasked()) {
+                            case MotionEvent.ACTION_DOWN:
+                                startX = lp.x;
+                                startY = lp.y;
+                                rawX0 = ev.getRawX();
+                                rawY0 = ev.getRawY();
+                                dragging = false;
+                                downAt = ev.getEventTime();
+                                v.setAlpha(0.95f);
+                                return true;
+                            case MotionEvent.ACTION_MOVE: {
+                                float dx = ev.getRawX() - rawX0;
+                                float dy = ev.getRawY() - rawY0;
+                                if (!dragging && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
+                                    dragging = true;
+                                }
+                                if (dragging) {
+                                    DisplayMetrics m = getResources().getDisplayMetrics();
+                                    lp.x = Math.max(0, Math.min(m.widthPixels - sizePx, startX + Math.round(dx)));
+                                    lp.y = Math.max(100, Math.min(m.heightPixels - sizePx, startY + Math.round(dy)));
+                                    backWm.updateViewLayout(v, lp);
+                                }
+                                return true;
+                            }
+                            case MotionEvent.ACTION_UP:
+                            case MotionEvent.ACTION_CANCEL:
+                                v.setAlpha(0.75f);
+                                if (dragging) {
+                                    DisplayMetrics m = getResources().getDisplayMetrics();
+                                    int mid = m.widthPixels / 2;
+                                    lp.x = (lp.x + sizePx / 2 < mid) ? marginPx : (m.widthPixels - sizePx - marginPx);
+                                    try { backWm.updateViewLayout(v, lp); } catch (Throwable ignored) {}
+                                } else if (ev.getActionMasked() == MotionEvent.ACTION_UP && (ev.getEventTime() - downAt) < 500) {
+                                    Log.i(SETTINGS_TAG, "BACK");
+                                }
+                                return true;
+                        }
+                        return false;
+                    }
+                });
+                pill.setAlpha(0.75f);
+                backWm.addView(pill, lp);
+                backPill = pill;
+                Log.i(SETTINGS_TAG, "floating back pill ready");
+            } catch (Throwable t) {
+                Log.w(SETTINGS_TAG, "floating back pill failed: " + t);
+            }
+        });
     }
 
     private static void emitRotationSetting(ContentResolver cr) {
@@ -201,6 +304,12 @@ public class NotifListenerService extends NotificationListenerService {
             nightModeObserver = null;
             timeFormatObserver = null;
         } catch (Throwable ignored) {}
+        try {
+            if (backPill != null && backWm != null) {
+                backWm.removeView(backPill);
+            }
+        } catch (Throwable ignored) {}
+        backPill = null;
         try {
             unregisterReceiver(openReceiver);
         } catch (Throwable ignored) {}
