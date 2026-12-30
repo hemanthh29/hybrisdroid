@@ -152,7 +152,9 @@ def main() -> int:
                         flags = max(0, min(3, int(val[1])))
                         if flags == 1:
                             flags = 3
-                        x = float(val[2]) / 1000.0
+                        # Undo Sailfish primaryuse.conf magnetometer X flip ("-1,0,0,0,1,0,0,0,1")
+                        # so mag matches Android's right-handed accel/gyro coordinate frame.
+                        x = -float(val[2]) / 1000.0
                         y = float(val[3]) / 1000.0
                         z = float(val[4]) / 1000.0
                     elif mode == "scalar" and len(val) >= 2:
