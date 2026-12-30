@@ -279,19 +279,21 @@ lxc.mount.entry = tmpfs dev/socket tmpfs nosuid,nodev,mode=0755,create=dir 0 0
 lxc.mount.entry = tmpfs dev/__properties__ tmpfs nosuid,nodev,mode=0755,create=dir 0 0
 EOF
 
-# Optional per-device quirk: strip unsupported HW codecs from container-only
-# copies of /vendor/etc/media_codecs*.xml (configured via DISABLED_HW_CODECS
-# in profiles/<device>.conf; zero host partition writes).
-if [ -n "${DISABLED_HW_CODECS:-}" ] && [ -d /vendor/etc ]; then
+# Optional per-device quirk: strip unsupported HW/SW codecs from container-only
+# copies of /vendor/etc/media_codecs*.xml and /apex/com.android.media.swcodec/etc/media_codecs.xml
+# (configured via DISABLED_HW_CODECS / DISABLED_SW_CODECS in profiles/<device>.conf;
+# zero host partition writes).
+if [ -n "${DISABLED_HW_CODECS:-}${DISABLED_SW_CODECS:-}" ]; then
     CODEC_OVL="$OVL_DIR/media_codecs"
     rm -rf "$CODEC_OVL"
     mkdir -p "$CODEC_OVL"
-    python3 - "$DISABLED_HW_CODECS" "$CODEC_OVL" "$LXC_DIR/config" <<'PY'
+    python3 - "${DISABLED_HW_CODECS:-}" "${DISABLED_SW_CODECS:-}" "$CODEC_OVL" "$LXC_DIR/config" <<'PY'
 import glob, os, re, sys
 
-disabled = {c.strip() for c in sys.argv[1].split(",") if c.strip()}
-out_dir, cfg_path = sys.argv[2], sys.argv[3]
-if not disabled:
+hw_disabled = {c.strip() for c in sys.argv[1].split(",") if c.strip()}
+sw_disabled = {c.strip() for c in sys.argv[2].split(",") if c.strip()}
+out_dir, cfg_path = sys.argv[3], sys.argv[4]
+if not hw_disabled and not sw_disabled:
     raise SystemExit(0)
 
 block_re = re.compile(
@@ -299,12 +301,15 @@ block_re = re.compile(
     re.DOTALL,
 )
 mounts = []
-for src in sorted(glob.glob("/vendor/etc/media_codecs*.xml")):
+
+def filter_file(src, dst_name, rel_target, disabled):
+    if not disabled or not os.path.exists(src):
+        return
     try:
         with open(src, "r", encoding="utf-8") as f:
             txt = f.read()
     except OSError:
-        continue
+        return
     removed = [0]
     def _sub(m):
         if m.group(2) in disabled:
@@ -313,19 +318,31 @@ for src in sorted(glob.glob("/vendor/etc/media_codecs*.xml")):
         return m.group(1)
     new_txt = block_re.sub(_sub, txt)
     if removed[0]:
-        base = os.path.basename(src)
-        dst = os.path.join(out_dir, base)
+        dst = os.path.join(out_dir, dst_name)
         with open(dst, "w", encoding="utf-8") as f:
             f.write(new_txt)
         os.chmod(dst, 0o644)
         mounts.append(
-            f"lxc.mount.entry = {dst} vendor/etc/{base} none bind,ro,create=file,optional 0 0\n"
+            f"lxc.mount.entry = {dst} {rel_target} none bind,ro,create=file,optional 0 0\n"
         )
-        print(f"hybrisdroid-setup: masked {removed[0]} codec(s) in {base}")
+        print(f"hybrisdroid-setup: masked {removed[0]} codec(s) in {rel_target}")
+
+all_vendor_disabled = hw_disabled | sw_disabled
+if os.path.isdir("/vendor/etc"):
+    for src in sorted(glob.glob("/vendor/etc/media_codecs*.xml")):
+        base = os.path.basename(src)
+        filter_file(src, base, f"vendor/etc/{base}", all_vendor_disabled)
+
+filter_file(
+    "/apex/com.android.media.swcodec/etc/media_codecs.xml",
+    "swcodec_media_codecs.xml",
+    "apex/com.android.media.swcodec/etc/media_codecs.xml",
+    sw_disabled,
+)
 
 if mounts:
     with open(cfg_path, "a", encoding="utf-8") as f:
-        f.write("\n# Device-profile disabled HW codecs (auto-generated)\n")
+        f.write("\n# Device-profile disabled HW/SW codecs (auto-generated)\n")
         f.writelines(mounts)
 PY
 fi
