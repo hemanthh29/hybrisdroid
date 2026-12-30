@@ -10,7 +10,28 @@ DHCP_RANGE="${DHCP_RANGE:-192.168.241.2,192.168.241.254}"
 RUN_DIR="/run/hybrisdroid"
 PID_FILE="$RUN_DIR/dnsmasq.pid"
 
+ensure_connman_blacklist() {
+    # Prevent Sailfish ConnMan from claiming our bridge or container veth pairs
+    # as "Wired" Ethernet (which hijacks the default route away from cellular
+    # whenever Wi-Fi is turned off).
+    [ -d /etc/connman/main.conf.d ] || return 0
+    CONF="/etc/connman/main.conf.d/hybrisdroid.conf"
+    BASE="$(grep -m1 '^NetworkInterfaceBlacklist' /etc/connman/main.conf 2>/dev/null | cut -d= -f2- | tr -d ' ' || true)"
+    for iface in "$BRIDGE_IF" veth; do
+        case ",$BASE," in
+            *",$iface,"*) ;;
+            *) BASE="${BASE:+$BASE,}$iface" ;;
+        esac
+    done
+    DESIRED="[General]
+NetworkInterfaceBlacklist = $BASE"
+    if [ ! -f "$CONF" ] || [ "$(cat "$CONF" 2>/dev/null)" != "$DESIRED" ]; then
+        printf '%s\n' "$DESIRED" > "$CONF"
+    fi
+}
+
 start_net() {
+    ensure_connman_blacklist
     mkdir -p "$RUN_DIR"
     if ! ip link show "$BRIDGE_IF" >/dev/null 2>&1; then
         ip link add name "$BRIDGE_IF" type bridge
