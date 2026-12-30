@@ -177,6 +177,13 @@ service hybrisdroid_sensors /data/local/tmp/hybrisdroid-sensors
     group system
     disabled
 
+service hybrisdroid_gnss /data/local/tmp/hybrisdroid-gnss
+    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+    class core
+    user root
+    group system
+    disabled
+
 service hybrisdroid_vold /data/local/tmp/hybrisdroid-vold
     setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
     class core

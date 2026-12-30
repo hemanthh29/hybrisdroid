@@ -42,6 +42,19 @@ cat > "$OVL_DIR/sensors_1_0_manifest.xml" <<'XMLEOF'
     </hal>
 </manifest>
 XMLEOF
+cat > "$OVL_DIR/gnss_1_0_manifest.xml" <<'XMLEOF'
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.gnss</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>IGnss</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>
+XMLEOF
 # Override ro.zygote to 64-bit-only inside the container (saves RAM & skips zygote_secondary wait)
 # Clear ro.frp.pst so PersistentDataBlockService never touches host raw FRP partition
 # Clear *.abilist32 and restrict *.abilist to arm64-v8a so ZygoteProcess and
@@ -191,7 +204,7 @@ lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/android.
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.lineage.touch@1.0-service.oplus.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.lineage.livedisplay@2.1-service.oplus-pa.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.lineage.livedisplay@2.1-service.oplus-se.xml none bind,ro,create=file,optional 0 0
-lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/android.hardware.gnss@2.1-service-qti.xml none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/gnss_1_0_manifest.xml vendor/etc/vintf/manifest/android.hardware.gnss@2.1-service-qti.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/empty_manifest.xml vendor/etc/vintf/manifest/vendor.qti.gnss@4.0-service.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/sensors_1_0_manifest.xml vendor/etc/vintf/manifest/android.hardware.sensors@2.0-multihal.xml none bind,ro,create=file,optional 0 0
 lxc.mount.entry = /apex mnt/host_apex none rbind,ro,rslave,create=dir 0 0

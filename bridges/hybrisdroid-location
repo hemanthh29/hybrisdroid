@@ -11,6 +11,8 @@ Usage:
   hybrisdroid-location daemon   # sync periodically into Android gps provider
 """
 import os
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -21,8 +23,40 @@ except ImportError:
     sys.stderr.write("hybrisdroid-location: python3-dbus not installed\n")
     raise SystemExit(1)
 
-LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+LXC_BASE = "/home/.hybrisdroid/lxc"
+LXC_NAME = "hybrisdroid"
+LXC = ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--"]
+REL_GNSS_SOCK = "dev/socket/hybrisdroid_gnss"
 SESSION_BUS = "unix:path=/run/user/100000/dbus/user_bus_socket"
+
+
+def get_gnss_sock_path() -> str | None:
+    try:
+        pid = subprocess.check_output(
+            ["lxc-info", "-P", LXC_BASE, "-n", LXC_NAME, "-p", "-H"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        ).strip()
+        if pid.isdigit():
+            p = f"/proc/{pid}/root/{REL_GNSS_SOCK}"
+            if os.path.exists(p):
+                return p
+    except Exception:
+        pass
+    return None
+
+
+def send_native_gnss_fix(tx: socket.socket, lat: float, lon: float, alt: float, hacc: float) -> bool:
+    sock_path = get_gnss_sock_path()
+    if not sock_path:
+        return False
+    ts_ms = int(time.time() * 1000)
+    flags = 1 if alt != 0.0 else 0
+    pkt = struct.pack("<qddffI", ts_ms, lat, lon, alt, hacc, flags)
+    try:
+        tx.sendto(pkt, sock_path)
+        return True
+    except OSError:
+        return False
 
 
 PROVIDERS = [
@@ -148,11 +182,15 @@ def main() -> int:
         return 0
 
     if mode == "daemon":
-        enable_android_test_provider()
+        native_mode = get_gnss_sock_path() is not None
+        if not native_mode:
+            enable_android_test_provider()
+        tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS)
         bus = dbus.SessionBus()
         active: list[tuple[str, object, object]] = []
-        print("hybrisdroid-location: daemon started (Sailfish Geoclue -> Android gps/network/fused)", flush=True)
+        mode_str = "native IGnss@1.0 (non-mock)" if native_mode else "mock test providers"
+        print(f"hybrisdroid-location: daemon started (Sailfish Geoclue -> {mode_str})", flush=True)
         last: tuple[float, float] | None = None
         last_hacc = float("inf")
         last_push = 0.0
@@ -178,11 +216,28 @@ def main() -> int:
                 key = (round(fix[0], 6), round(fix[1], 6))
                 now = time.monotonic()
                 moved = key != last or fix[3] < last_hacc - 2.0
-                if moved or now - last_push >= 10.0:
-                    if not push_android_fix(*fix):
-                        print("hybrisdroid-location: test provider lost (system_server restarted?), re-registering...", flush=True)
-                        enable_android_test_provider()
-                        push_android_fix(*fix)
+                if native_mode:
+                    if moved or now - last_push >= 2.0:
+                        if not send_native_gnss_fix(tx, *fix):
+                            native_mode = False
+                            enable_android_test_provider()
+                            push_android_fix(*fix)
+                        last = key
+                        last_hacc = fix[3]
+                        last_push = now
+                        if moved:
+                            print(
+                                f"hybrisdroid-location: {name} native fix {fix[0]:.6f},{fix[1]:.6f} (hAcc={fix[3]:.1f}m)",
+                                flush=True,
+                            )
+                elif moved or now - last_push >= 10.0:
+                    if get_gnss_sock_path() is not None:
+                        native_mode = send_native_gnss_fix(tx, *fix)
+                    else:
+                        if not push_android_fix(*fix):
+                            print("hybrisdroid-location: test provider lost (system_server restarted?), re-registering...", flush=True)
+                            enable_android_test_provider()
+                            push_android_fix(*fix)
                     last = key
                     last_hacc = fix[3]
                     last_push = now
