@@ -44,12 +44,12 @@ ACTIVE_MASK_PATH = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_sensors_active
 
 SENSOR_SPECS = [
     # (sensorfw plugin, dbus interface, method, Android sensor type, mode, interval_ms)
-    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel", 20),
-    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag", 20),
+    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel", 50),
+    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag", 50),
     ("compasssensor", "local.CompassSensor", "value", 3, "compass", 50),
-    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro", 20),
-    ("alssensor", "local.ALSSensor", "lux", 5, "scalar", 100),
-    ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar", 100),
+    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro", 25),
+    ("alssensor", "local.ALSSensor", "lux", 5, "scalar", 500),
+    ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar", 250),
 ]
 
 _MG_TO_MS2 = 9.80665 / 1000.0
@@ -227,24 +227,34 @@ def main() -> int:
     last_raw_ts: dict[str, int] = {}
     last_change_mono: dict[str, float] = {}
     last_kick_mono: dict[str, float] = {}
+    next_poll_mono: dict[int, float] = {}
+    last_mask_mono = 0.0
+    mask = 0
     try:
         while running:
-            mask = read_active_mask()
-            # Sync running sensorfw sessions strictly to Android's active bitmask.
-            for atype in specs_by_type:
-                want = bool(mask & (1 << atype))
-                if want and atype not in running_sensors:
-                    start_one(atype)
-                    last_change_mono[specs_by_type[atype][0]] = time.monotonic()
-                elif not want and atype in running_sensors:
-                    stop_one(atype)
+            now_mono = time.monotonic()
+            if (now_mono - last_mask_mono) >= 0.25:
+                mask = read_active_mask()
+                last_mask_mono = now_mono
+                # Sync running sensorfw sessions strictly to Android's active bitmask.
+                for atype in specs_by_type:
+                    want = bool(mask & (1 << atype))
+                    if want and atype not in running_sensors:
+                        start_one(atype)
+                        last_change_mono[specs_by_type[atype][0]] = now_mono
+                        next_poll_mono[atype] = now_mono
+                    elif not want and atype in running_sensors:
+                        stop_one(atype)
+                        next_poll_mono.pop(atype, None)
 
             if not running_sensors:
                 time.sleep(0.25)
                 continue
 
-            now_mono = time.monotonic()
             for atype, (name, sid, s, method, mode, interval_ms) in list(running_sensors.items()):
+                if now_mono < next_poll_mono.get(atype, 0.0):
+                    continue
+                next_poll_mono[atype] = now_mono + (interval_ms / 1000.0)
                 try:
                     val = getattr(s, method)()
                     if not val:
@@ -301,7 +311,11 @@ def main() -> int:
                         pass
                 except Exception:
                     continue
-            time.sleep(0.02)
+            wake_in = min(
+                max(0.01, next_poll_mono.get(t, now_mono + 0.05) - time.monotonic())
+                for t in running_sensors
+            )
+            time.sleep(min(0.25, wake_in))
     except KeyboardInterrupt:
         pass
     finally:
