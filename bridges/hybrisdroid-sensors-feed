@@ -44,10 +44,13 @@ ACTIVE_MASK_PATH = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_sensors_active
 
 SENSOR_SPECS = [
     # (sensorfw plugin, dbus interface, method, Android sensor type, mode, interval_ms)
-    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel", 50),
-    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag", 50),
+    # Keep motion sensors (accel/mag/gyro) at 50 Hz (20 ms) when active so GMS
+    # compass fusion never drops accuracy to LOW; on-demand bitmask keeps idle CPU at 0%.
+    # Keep slow environmental sensors (light/proximity) heavily throttled.
+    ("accelerometersensor", "local.AccelerometerSensor", "xyz", 1, "accel", 20),
+    ("magnetometersensor", "local.MagnetometerSensor", "magneticField", 2, "mag", 20),
     ("compasssensor", "local.CompassSensor", "value", 3, "compass", 50),
-    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro", 25),
+    ("gyroscopesensor", "local.GyroscopeSensor", "value", 4, "gyro", 20),
     ("alssensor", "local.ALSSensor", "lux", 5, "scalar", 500),
     ("proximitysensor", "local.ProximitySensor", "proximity", 8, "scalar", 250),
 ]
