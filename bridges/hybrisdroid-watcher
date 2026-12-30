@@ -357,11 +357,18 @@ def main() -> int:
         assert proc.stdout is not None
         for line in proc.stdout:
             if FOCUS_LOST_RE.search(line):
+                cur = active_app_state["pkg"]
+                if cur:
+                    subprocess.run(
+                        LXC + ["/system/bin/screencap", SNAP_PATH],
+                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                    )
+                    subprocess.run([WM_BIN, "snapshot", cur, SNAP_PATH], check=False, timeout=3)
                 subprocess.run(
                     LXC + ["/system/bin/input", "keyevent", "223"],  # KEYCODE_SLEEP (triggers onPause/onStop)
                     check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                 )
-                print("hybrisdroid-watcher: Android card lost focus (Recents/Home) -> KEYCODE_SLEEP", flush=True)
+                print(f"hybrisdroid-watcher: focus lost ({cur or 'none'}) -> snapshot + KEYCODE_SLEEP", flush=True)
                 continue
             if FOCUS_GAIN_RE.search(line):
                 if _mce_get("get_display_status", "on") == "on" and _mce_get("get_tklock_mode", "unlocked") == "unlocked":
