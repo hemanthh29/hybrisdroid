@@ -453,7 +453,10 @@ class VoipConnection(dbus.service.Object):
                 if decline_id:
                     existing.decline_id = decline_id
                 return str(existing.path)
-        contact_id = f"{caller} ({app_label})" if caller and app_label else (caller or app_label or pkg)
+        if caller and app_label and caller.lower() != app_label.lower() and app_label.lower() not in caller.lower():
+            contact_id = f"{caller} ({app_label})"
+        else:
+            contact_id = caller or app_label or pkg
         handle = self._get_or_create_handle(contact_id)
         chan_path = f"{self.path}/CallChannel{self._next_chan}"
         self._next_chan += 1

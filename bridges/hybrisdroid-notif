@@ -469,6 +469,27 @@ def _voip_bridge_ended(android_id: str, pkg: str = "") -> None:
         pass
 
 
+DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
+
+
+def _app_label_for_pkg(pkg: str) -> str:
+    """Resolve the real Android app name from its synced Sailfish .desktop entry."""
+    if pkg and PKG_RE.match(pkg):
+        path = os.path.join(DESKTOP_DIR, f"hybrisdroid-{pkg}.desktop")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("Name="):
+                        name = line[5:].strip()
+                        if name.endswith(" (Android)"):
+                            name = name[:-10].strip()
+                        if name:
+                            return name
+        except OSError:
+            pass
+    return pkg.rsplit(".", 1)[-1].capitalize() if pkg else "Call"
+
+
 def _handle_post_json(data: dict) -> None:
     pkg = str(data.get("pkg", ""))
     if data.get("ev") == "removed" and data.get("is_call"):
@@ -510,7 +531,7 @@ def _handle_post_json(data: dict) -> None:
         age_s = time.time() - (when_ms / 1000.0)
         if when_ms > 0 and age_s > 60.0:
             suppress_banner = True
-    app_label = pkg.rsplit(".", 1)[-1].capitalize()
+    app_label = _app_label_for_pkg(pkg)
     print(
         f"hybrisdroid-notif: POST pkg={pkg} is_call={is_call} "
         f"has_intent={bool(android_id)} actions={len(extra_actions or [])} "
@@ -676,7 +697,7 @@ def _telecom_listener_loop() -> None:
                         print(f"hybrisdroid-notif: GSM call active -> declining VoIP id={cid}", flush=True)
                         _send_call_cmd(cid, "reject")
                         continue
-                    app_label = pkg.rsplit(".", 1)[-1].capitalize() if pkg else "Call"
+                    app_label = _app_label_for_pkg(pkg)
                     if _voip_bridge_incoming(pkg, app_label, caller, cid, False):
                         continue
                     try:
