@@ -162,9 +162,38 @@ case "$CMD" in
         done
         sleep 0.5
         $LXC /system/bin/service check media.camera || true
+        # Track ownership & start a lightweight watchdog (only while Android owns camera)
+        # so if container camera.provider@2.4 ever crashes, Sailfish's provider is
+        # automatically restored instead of leaving both OSes hung with 0 providers.
+        mkdir -p /run/hybrisdroid
+        echo "android" > /run/hybrisdroid/camera_mode
+        if [ -f /run/hybrisdroid/camera_watchdog.pid ]; then
+            kill "$(cat /run/hybrisdroid/camera_watchdog.pid 2>/dev/null)" 2>/dev/null || true
+            rm -f /run/hybrisdroid/camera_watchdog.pid
+        fi
+        setsid "$0" _watchdog </dev/null >/run/hybrisdroid/camera_watchdog.log 2>&1 &
+        echo "$!" > /run/hybrisdroid/camera_watchdog.pid
         echo "hybrisdroid-camera: enabled (run 'hybrisdroid-camera disable' to return camera to Sailfish)"
         ;;
+    _watchdog)
+        sleep 2
+        while [ "$(cat /run/hybrisdroid/camera_mode 2>/dev/null || echo sailfish)" = "android" ]; do
+            if ! $LXC /system/bin/pidof android.hardware.camera.provider@2.4-service_64 >/dev/null 2>&1; then
+                echo "hybrisdroid-camera: watchdog detected provider exit — restoring Sailfish camera"
+                "$0" disable
+                exit 0
+            fi
+            sleep 3
+        done
+        ;;
     disable)
+        mkdir -p /run/hybrisdroid
+        echo "sailfish" > /run/hybrisdroid/camera_mode
+        if [ -f /run/hybrisdroid/camera_watchdog.pid ]; then
+            wpid="$(cat /run/hybrisdroid/camera_watchdog.pid 2>/dev/null || true)"
+            rm -f /run/hybrisdroid/camera_watchdog.pid
+            [ -n "$wpid" ] && [ "$wpid" != "$$" ] && kill "$wpid" 2>/dev/null || true
+        fi
         echo "hybrisdroid-camera: stopping Android camera services..."
         $LXC /system/bin/setprop ctl.stop hybrisdroid_cameraserver 2>/dev/null || true
         $LXC /system/bin/sh -c "
