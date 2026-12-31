@@ -153,7 +153,16 @@ static void detect_playback_sink(void) {
             g_playback_sink[0] ? g_playback_sink : "<default>");
 }
 
+static void set_low_latency_sockbuf(int fd, int sndbuf, int rcvbuf) {
+    /* Linux doubles the requested value internally; cap tightly so the kernel
+     * AF_UNIX buffer can never silently accumulate 1-2s of audio behind
+     * PulseAudio's ~40ms pipeline. */
+    if (sndbuf > 0) setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    if (rcvbuf > 0) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+}
+
 static void handle_playback_conn(int conn) {
+    set_low_latency_sockbuf(conn, 4096, 4096);
     pa_sample_spec ss = {
         .format = PA_SAMPLE_S16LE,
         .rate = OUT_RATE,
@@ -295,6 +304,7 @@ static void handle_playback_conn(int conn) {
 }
 
 static void handle_record_conn(int conn) {
+    set_low_latency_sockbuf(conn, 2048, 2048);
     pa_sample_spec ss = {
         .format = PA_SAMPLE_S16LE,
         .rate = IN_RATE,

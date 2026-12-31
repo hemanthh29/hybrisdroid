@@ -83,6 +83,9 @@ static int ensure_connected(struct hd_stream_out* out) {
         close(fd);
         return -1;
     }
+    int sb = 4096;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof(sb));
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sb, sizeof(sb));
     out->out_fd = fd;
     ALOGI("Connected stream to %s (rate=%u)", AUDIO_SOCK_PATH, out->sample_rate);
     return fd;
@@ -337,6 +340,9 @@ static int ensure_in_connected(struct hd_stream_in* in) {
         close(fd);
         return -1;
     }
+    int sb = 2048;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof(sb));
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sb, sizeof(sb));
     in->in_fd = fd;
     ALOGI("Connected to %s", AUDIO_IN_SOCK_PATH);
     return fd;
