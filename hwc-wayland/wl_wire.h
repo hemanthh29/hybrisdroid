@@ -721,11 +721,9 @@ class Client {
                     auto it = mSurfToApp.find(kbd_surf);
                     if (it != mSurfToApp.end()) {
                         app_id = it->second;
-                        need_switch = (kbd_surf != mActiveSurfaceId);
-                        if (!need_switch && mFrozen) {
-                            // Returned to the same app after Recents — resume live commits.
-                            mFrozen = false;
-                        }
+                        // Trigger focus/resume both when switching apps AND when returning
+                        // to the same parked app after Recents (mFrozen == true).
+                        need_switch = (kbd_surf != mActiveSurfaceId) || mFrozen;
                     }
                 }
                 ALOGI("wl_wire: wl_keyboard.enter app=%s surf=%u need_switch=%d",
