@@ -395,7 +395,12 @@ def main() -> int:
                             check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                         )
                         subprocess.run([WM_BIN, "snapshot", pkg, snap], check=False)
-                        print(f"hybrisdroid-watcher: saved private snapshot on leave -> {pkg}", flush=True)
+                        # Pause active video/reel audio on Recents without sleeping the display.
+                        subprocess.run(
+                            LXC + ["/system/bin/input", "keyevent", "127"],
+                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+                        )
+                        print(f"hybrisdroid-watcher: saved private snapshot + paused media on leave -> {pkg}", flush=True)
                     except Exception:
                         pass
                 continue
@@ -406,16 +411,34 @@ def main() -> int:
                     active_app_state["pkg"] = pkg
                     last_pkg = pkg
                     try:
-                        cmp_out = subprocess.check_output(
-                            LXC + ["/system/bin/cmd", "package", "resolve-activity", "--brief", pkg],
+                        # Prefer `am task focus <taskId>` so apps resume at the EXACT
+                        # minimized screen/chat/tab instead of resetting to their launcher Activity.
+                        top = subprocess.check_output(
+                            LXC + ["/system/bin/dumpsys", "activity", "activities"],
                             text=True, stderr=subprocess.DEVNULL, timeout=3,
                         )
-                        cmp_lines = [ln.strip() for ln in cmp_out.splitlines() if "/" in ln]
-                        if cmp_lines:
+                        task_id = ""
+                        for m in STD_TASK_RE.finditer(top):
+                            tid, tpkg = m.group(1), m.group(2)
+                            if tpkg == pkg:
+                                task_id = tid
+                                break
+                        if task_id:
                             subprocess.run(
-                                LXC + ["/system/bin/am", "start", "-f", "0x00020000", "-n", cmp_lines[-1]],
-                                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                LXC + ["/system/bin/am", "task", "focus", task_id],
+                                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                             )
+                        else:
+                            cmp_out = subprocess.check_output(
+                                LXC + ["/system/bin/cmd", "package", "resolve-activity", "--brief", pkg],
+                                text=True, stderr=subprocess.DEVNULL, timeout=3,
+                            )
+                            cmp_lines = [ln.strip() for ln in cmp_out.splitlines() if "/" in ln]
+                            if cmp_lines:
+                                subprocess.run(
+                                    LXC + ["/system/bin/am", "start", "-f", "0x00020000", "-n", cmp_lines[-1]],
+                                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                )
                         # Brief confirm that Android's resumed task switched before releasing commit gate
                         for _ in range(10):
                             top = subprocess.check_output(
