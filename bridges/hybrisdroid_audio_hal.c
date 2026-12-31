@@ -294,7 +294,9 @@ static int ensure_in_connected(struct hd_stream_in* in) {
     if (fd < 0) return -1;
     struct timeval tv;
     tv.tv_sec = 0;
-    tv.tv_usec = 200000;
+    /* PulseAudio source.primary_input takes ~235ms to resume from SUSPENDED;
+     * 600ms prevents cutting off the first read and inserting a zero glitch. */
+    tv.tv_usec = 600000;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));

@@ -250,7 +250,7 @@ static void handle_record_conn(int conn) {
     attr.tlength = (uint32_t)-1;
     attr.prebuf = (uint32_t)-1;
     attr.minreq = (uint32_t)-1;
-    attr.fragsize = (uint32_t)pa_usec_to_bytes(20000, &ss);
+    attr.fragsize = (uint32_t)pa_usec_to_bytes(40000, &ss);
 
     pa_proplist *pl = pa_proplist_new();
     pa_proplist_sets(pl, PA_PROP_MEDIA_NAME, "HybrisDroidMic");
@@ -288,7 +288,10 @@ static void handle_record_conn(int conn) {
         pa_threaded_mainloop_wait(g_ml);
     }
     pa_threaded_mainloop_unlock(g_ml);
-    fprintf(stderr, "hybrisdroid-audio-daemon: mic stream ready\n");
+    fprintf(stderr, "hybrisdroid-audio-daemon: mic stream ready (fragsize=%uB)\n", attr.fragsize);
+
+    uint8_t *scratch = NULL;
+    size_t scratch_cap = 0;
 
     while (g_running) {
         const void *data = NULL;
@@ -308,27 +311,43 @@ static void handle_record_conn(int conn) {
             pa_threaded_mainloop_unlock(g_ml);
             continue;
         }
-        bool ok = true;
-        if (data) {
-            const uint8_t *p = (const uint8_t *)data;
-            size_t sent = 0;
-            while (sent < len) {
-                ssize_t w = send(conn, p + sent, len - sent, MSG_NOSIGNAL);
-                if (w > 0) {
-                    sent += (size_t)w;
-                } else if (w < 0 && errno == EINTR) {
-                    continue;
-                } else {
-                    ok = false;
-                    break;
-                }
+        /* Copy out (or zero-fill PulseAudio hole) and unlock BEFORE send() so
+         * socket backpressure never stalls the PulseAudio mainloop. */
+        if (len > scratch_cap) {
+            uint8_t *nb = (uint8_t *)realloc(scratch, len);
+            if (!nb) {
+                pa_stream_drop(s);
+                pa_threaded_mainloop_unlock(g_ml);
+                break;
             }
+            scratch = nb;
+            scratch_cap = len;
+        }
+        if (data) {
+            memcpy(scratch, data, len);
+        } else {
+            memset(scratch, 0, len);
         }
         pa_stream_drop(s);
         pa_threaded_mainloop_unlock(g_ml);
+
+        bool ok = true;
+        size_t sent = 0;
+        while (sent < len) {
+            ssize_t w = send(conn, scratch + sent, len - sent, MSG_NOSIGNAL);
+            if (w > 0) {
+                sent += (size_t)w;
+            } else if (w < 0 && errno == EINTR) {
+                continue;
+            } else {
+                ok = false;
+                break;
+            }
+        }
         if (!ok) break;
     }
 
+    free(scratch);
     pa_threaded_mainloop_lock(g_ml);
     pa_stream_disconnect(s);
     pa_stream_unref(s);
