@@ -341,14 +341,17 @@ def _handle_post_json(data: dict) -> None:
     dedup_raw = f"{pkg}|{when}|{title}|{text}"
     dedup = hashlib.sha256(dedup_raw.encode("utf-8", errors="replace")).hexdigest()
     with _seen_lock:
-        if dedup in _seen_set or (not title and not text):
+        if not title and not text:
             return
-        _seen_notifs.append(dedup)
-        _seen_set.add(dedup)
-        if len(_seen_notifs) > SEEN_MAX:
-            old = _seen_notifs.pop(0)
-            _seen_set.discard(old)
-        _save_seen()
+        if not is_call:
+            if dedup in _seen_set:
+                return
+            _seen_notifs.append(dedup)
+            _seen_set.add(dedup)
+            if len(_seen_notifs) > SEEN_MAX:
+                old = _seen_notifs.pop(0)
+                _seen_set.discard(old)
+            _save_seen()
     # For older replayed unread notifications (>60s), keep them in Sailfish Events
     # & lockscreen icons but omit the popup preview banner (never suppress calls).
     suppress_banner = False

@@ -216,7 +216,6 @@ public class NotifListenerService extends NotificationListenerService {
         if (sbn == null) return;
         Notification n = sbn.getNotification();
         if (n == null) return;
-        if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
 
         String pkg = sbn.getPackageName();
         String key = sbn.getKey();
@@ -243,6 +242,13 @@ public class NotifListenerService extends NotificationListenerService {
             || chLow.contains("voip")
             || chLow.contains("call")
             || hasCallActions;
+
+        if (!isCall && (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+        if (isCall) {
+            Log.i(TAG, "CALL_SEEN pkg=" + pkg + " ch=" + chLow
+                    + " cat=" + n.category + " flags=0x" + Integer.toHexString(n.flags)
+                    + " fsi=" + (n.fullScreenIntent != null));
+        }
 
         // Skip silent ongoing / foreground-service status notifications
         // (e.g. "Checking for new messages", sync/backup progress) unless it's a call.
