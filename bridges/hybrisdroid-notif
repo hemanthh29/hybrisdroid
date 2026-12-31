@@ -361,6 +361,37 @@ def _save_seen() -> None:
         pass
 
 
+def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
+                          android_id: str, is_video: bool) -> bool:
+    """Hand an incoming Android VoIP call to Sailfish voicecall-ui via Telepathy CM.
+
+    Returns True if accepted by org.hybrisdroid.VoipBridge, False to fall back
+    seamlessly to the standard Sailfish call notification banner.
+    """
+    try:
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
+        bus = dbus.SessionBus()
+        obj = bus.get_object("org.hybrisdroid.VoipBridge", "/org/hybrisdroid/VoipBridge")
+        iface = dbus.Interface(obj, "org.hybrisdroid.VoipBridge")
+        iface.IncomingCall(pkg, app_label, caller, android_id, bool(is_video))
+        print(f"hybrisdroid-notif: VoipBridge incoming pkg={pkg} video={is_video}", flush=True)
+        return True
+    except Exception as exc:
+        print(f"hybrisdroid-notif: VoipBridge unavailable ({exc}), using banner", flush=True)
+        return False
+
+
+def _voip_bridge_ended(android_id: str) -> None:
+    try:
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
+        bus = dbus.SessionBus()
+        obj = bus.get_object("org.hybrisdroid.VoipBridge", "/org/hybrisdroid/VoipBridge")
+        iface = dbus.Interface(obj, "org.hybrisdroid.VoipBridge")
+        iface.CallEnded(android_id)
+    except Exception:
+        pass
+
+
 def _handle_post_json(data: dict) -> None:
     pkg = str(data.get("pkg", ""))
     title = str(data.get("title", "")).strip()
@@ -418,8 +449,9 @@ def _handle_post_json(data: dict) -> None:
                 return
             _last_call_raise[pkg] = now
         locked = _sailfish_screen_locked()
+        is_video = "video" in tl
         print(
-            f"hybrisdroid-notif: INCOMING CALL -> pkg={pkg} locked={locked} (banner=True)",
+            f"hybrisdroid-notif: INCOMING CALL -> pkg={pkg} locked={locked} video={is_video}",
             flush=True,
         )
         if locked:
@@ -427,6 +459,10 @@ def _handle_post_json(data: dict) -> None:
             with _seen_lock:
                 _pending_call = (pkg, android_id, time.monotonic())
             subprocess.Popen([NAV_BIN, "wakeup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Prefer native Sailfish voicecall-ui (CallKit) via hybrisdroid-telepathy-cm;
+        # fall back to the 45s Sailfish call banner if the CM is not running.
+        if _voip_bridge_incoming(pkg, app_label, title or app_label, android_id, is_video):
+            return
         try:
             send_sailfish_notification(
                 app_label, title or app_label, text,
@@ -548,12 +584,17 @@ def _telecom_listener_loop() -> None:
                 caller = str(data.get("caller", "")).strip() or "Incoming call"
                 state = str(data.get("state", ""))
                 print(f"hybrisdroid-notif: TELECOM {ev} id={cid} pkg={pkg} state={state}", flush=True)
+                if state in ("DISCONNECTED", "IDLE", "ENDED") and cid:
+                    _voip_bridge_ended(cid)
+                    continue
                 if state == "RINGING" and cid:
                     if _sailfish_gsm_call_active():
                         print(f"hybrisdroid-notif: GSM call active -> declining VoIP id={cid}", flush=True)
                         _send_call_cmd(cid, "reject")
                         continue
                     app_label = pkg.rsplit(".", 1)[-1].capitalize() if pkg else "Call"
+                    if _voip_bridge_incoming(pkg, app_label, caller, cid, False):
+                        continue
                     try:
                         os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
                         bus = dbus.SessionBus()

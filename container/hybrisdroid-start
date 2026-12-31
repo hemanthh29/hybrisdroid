@@ -262,6 +262,11 @@ fi
 if [ -x "/home/.hybrisdroid/bin/hybrisdroid-wifi-scan" ] && ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon" >/dev/null 2>&1; then
     (umask 077; nohup /home/.hybrisdroid/bin/hybrisdroid-wifi-scan daemon >"/run/hybrisdroid/hybrisdroid-wifi-scan.log" 2>&1 </dev/null &)
 fi
+if [ -x "/home/.hybrisdroid/bin/hybrisdroid-telepathy-cm" ] && ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-telepathy-cm" >/dev/null 2>&1; then
+    _hd_user="${HD_USER:-defaultuser}"
+    _hd_uid="$(id -u "$_hd_user" 2>/dev/null || echo 100000)"
+    (umask 077; nohup su - "$_hd_user" -c "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${_hd_uid}/dbus/user_bus_socket exec /home/.hybrisdroid/bin/hybrisdroid-telepathy-cm" >"/run/hybrisdroid/hybrisdroid-telepathy-cm.log" 2>&1 </dev/null &)
+fi
 
 # Grant GMS location appops before NetworkLocationService binds on boot,
 # then sync runtime Sailfish prefs once sys.boot_completed=1.
