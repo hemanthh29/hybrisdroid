@@ -142,6 +142,9 @@ class CallChannel(dbus.service.Object):
         self.is_video = bool(is_video)
         self.state = CALL_STATE_INITIALISED
         self.closed = False
+        # Safety net: never leave an unanswered VoIP call stuck in voicecall-ui
+        # if the Android app silently dismisses its notification.
+        self._timeout_id = GLib.timeout_add_seconds(45, self._on_ring_timeout)
         self.contents: list[CallContent] = [
             CallContent(conn.bus, f"{path}/ContentAudio", "audio", 0),
         ]
@@ -237,8 +240,21 @@ class CallChannel(dbus.service.Object):
     def SetQueued(self):
         pass
 
+    def _on_ring_timeout(self) -> bool:
+        self._timeout_id = 0
+        if not self.closed and self.state == CALL_STATE_INITIALISED:
+            print(f"hybrisdroid-telepathy-cm: ring timeout pkg={self.pkg}, closing", flush=True)
+            self.close_internal(REASON_UNKNOWN, dbus.UInt32(0), "timeout")
+        return False
+
+    def _cancel_timeout(self) -> None:
+        if getattr(self, "_timeout_id", 0):
+            GLib.source_remove(self._timeout_id)
+            self._timeout_id = 0
+
     @dbus.service.method(IFACE_CALL1, in_signature="", out_signature="")
     def Accept(self):
+        self._cancel_timeout()
         print(f"hybrisdroid-telepathy-cm: call ACCEPTED pkg={self.pkg} video={self.is_video}", flush=True)
         self._set_state(CALL_STATE_ACCEPTED, REASON_USER_REQUESTED, self.conn.self_handle, "accepted")
         self._set_state(CALL_STATE_ACTIVE, REASON_USER_REQUESTED, self.conn.self_handle, "active")
@@ -246,6 +262,7 @@ class CallChannel(dbus.service.Object):
 
     @dbus.service.method(IFACE_CALL1, in_signature="uss", out_signature="")
     def Hangup(self, reason_code, detailed_reason, message):
+        self._cancel_timeout()
         print(f"hybrisdroid-telepathy-cm: call HANGUP pkg={self.pkg} reason={reason_code}", flush=True)
         _dispatch_android_action(self.pkg, self.android_id, "hangup")
         self.close_internal(REASON_USER_REQUESTED, self.conn.self_handle, "hangup")
@@ -259,6 +276,7 @@ class CallChannel(dbus.service.Object):
         if self.closed:
             return
         self.closed = True
+        self._cancel_timeout()
         self._set_state(CALL_STATE_ENDED, reason_code, actor, debug_msg)
         self.Closed()
         self.conn.on_channel_closed(self)
@@ -429,8 +447,14 @@ class VoipConnection(dbus.service.Object):
 
     def open_incoming_call(self, pkg: str, app_label: str, caller: str,
                            android_id: str, is_video: bool) -> str:
+        # Deduplicate per android_id AND per active pkg so re-posted ringing
+        # notifications never spawn duplicate Call1 entries in voicecall-ui.
         if android_id in self.channels:
             return str(self.channels[android_id].path)
+        for existing in self.channels.values():
+            if existing.pkg == pkg and not existing.closed:
+                existing.android_id = android_id
+                return str(existing.path)
         contact_id = f"{caller} ({app_label})" if caller and app_label else (caller or app_label or pkg)
         handle = self._get_or_create_handle(contact_id)
         chan_path = f"{self.path}/CallChannel{self._next_chan}"
