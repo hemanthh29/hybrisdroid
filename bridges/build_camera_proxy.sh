@@ -26,6 +26,7 @@ MGR11_GEN="$SOONG/system/libhidl/transport/manager/1.1/android.hidl.manager@1.1_
   -I"$CAM_PROV_GEN" -I"$CAM_DEV32_GEN" -I"$CAM_DEV10_GEN" -I"$CAM_CMN10_GEN" \
   -I"$GFX_CMN10_GEN" -I"$BASE_GEN" -I"$MGR_GEN" -I"$MGR11_GEN" \
   -I"$HADK/system/libfmq/base" \
+  -I"$HADK/system/libfmq/include" \
   -I"$HADK/system/libhidl/base/include" \
   -I"$HADK/system/libhidl/transport/include" \
   -I"$HADK/system/libhwbinder/include" \
@@ -47,7 +48,7 @@ MGR11_GEN="$SOONG/system/libhidl/transport/manager/1.1/android.hidl.manager@1.1_
   "$SYSROOT/android.hardware.camera.provider@2.4.so" \
   "$SYSROOT/android.hardware.camera.device@3.2.so" \
   "$SYSROOT/android.hardware.camera.common@1.0.so" \
-  -lhidlbase -lutils -lcutils -llog -lbase -lc++ -lc -lm -ldl "$RT_LIB" "$CRT_END" \
+  -lfmq -lhidlbase -lutils -lcutils -llog -lbase -lc++ -lc -lm -ldl "$RT_LIB" "$CRT_END" \
   -Wl,-dynamic-linker=/system/bin/linker64 -Wl,-rpath-link="$SYSROOT"
 
 chmod 755 "$DIR/hybrisdroid-camera-host"
@@ -59,6 +60,7 @@ ls -lh "$DIR/hybrisdroid-camera-host"
   -I"$CAM_PROV_GEN" -I"$CAM_DEV32_GEN" -I"$CAM_DEV10_GEN" -I"$CAM_CMN10_GEN" \
   -I"$GFX_CMN10_GEN" -I"$BASE_GEN" -I"$MGR_GEN" -I"$MGR11_GEN" \
   -I"$HADK/system/libfmq/base" \
+  -I"$HADK/system/libfmq/include" \
   -I"$HADK/system/libhidl/base/include" \
   -I"$HADK/system/libhidl/transport/include" \
   -I"$HADK/system/libhwbinder/include" \
@@ -80,7 +82,7 @@ ls -lh "$DIR/hybrisdroid-camera-host"
   "$SYSROOT/android.hardware.camera.provider@2.4.so" \
   "$SYSROOT/android.hardware.camera.device@3.2.so" \
   "$SYSROOT/android.hardware.camera.common@1.0.so" \
-  -lhidlbase -lutils -lcutils -llog -lbase -lc++ -lc -lm -ldl "$RT_LIB" "$CRT_END" \
+  -lfmq -lhidlbase -lutils -lcutils -llog -lbase -lc++ -lc -lm -ldl "$RT_LIB" "$CRT_END" \
   -Wl,-dynamic-linker=/system/bin/linker64 -Wl,-rpath-link="$SYSROOT"
 
 chmod 755 "$DIR/hybrisdroid-camera-proxy"

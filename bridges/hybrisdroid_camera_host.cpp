@@ -20,6 +20,7 @@
 #include <android/hardware/camera/device/3.2/ICameraDeviceSession.h>
 #include <android/hardware/camera/provider/2.4/ICameraProvider.h>
 #include <cutils/native_handle.h>
+#include <fmq/MessageQueue.h>
 #include <hidl/HidlSupport.h>
 #include <hidl/HidlTransportSupport.h>
 #include <hidl/Status.h>
@@ -77,8 +78,16 @@ using ::android::hardware::graphics::common::V1_0::PixelFormat;
 static volatile sig_atomic_t g_running = 1;
 static void on_sig(int) { g_running = 0; }
 
+using ::android::hardware::kSynchronizedReadWrite;
+using ::android::hardware::MessageQueue;
+using ::android::hardware::MQDescriptorSync;
+using RequestMetadataQueue = MessageQueue<uint8_t, kSynchronizedReadWrite>;
+
 static std::mutex g_cb_mu;
 static int g_cb_fd = -1;
+static std::mutex g_mq_mu;
+static std::unique_ptr<RequestMetadataQueue> g_req_mq;
+static std::unique_ptr<RequestMetadataQueue> g_res_mq;
 
 static void close_fds(const std::vector<int>& fds) {
     for (int f : fds) {
@@ -108,8 +117,23 @@ public:
         for (size_t i = 0; i < results.size(); i++) {
             const auto& r = results[i];
             w.u32(r.frameNumber);
-            w.u32(r.fmqResultSize);
-            w.bytes(r.result.data(), r.result.size());
+            // Pull result metadata from host FMQ if present, otherwise use inline result
+            if (r.fmqResultSize > 0) {
+                std::vector<uint8_t> res_buf(r.fmqResultSize);
+                bool got = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_mq_mu);
+                    if (g_res_mq && g_res_mq->read(res_buf.data(), r.fmqResultSize)) {
+                        got = true;
+                    }
+                }
+                w.u32(0);  // container proxy expects inline metadata bytes
+                if (got) w.bytes(res_buf.data(), res_buf.size());
+                else w.bytes(nullptr, 0);
+            } else {
+                w.u32(0);
+                w.bytes(r.result.data(), r.result.size());
+            }
             w.u32(r.partialResult);
             w.u32(static_cast<uint32_t>(r.outputBuffers.size()));
             for (size_t j = 0; j < r.outputBuffers.size(); j++) {
@@ -385,8 +409,30 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
                     if (st == Status::OK) session = s;
                 });
                 (void)oret.isOk();
-                fprintf(stderr, "hybrisdroid-camera-host: open(%s) -> status=%u\n",
-                        name.c_str(), static_cast<uint32_t>(open_st));
+                {
+                    std::lock_guard<std::mutex> lk(g_mq_mu);
+                    g_req_mq.reset();
+                    g_res_mq.reset();
+                    if (session != nullptr) {
+                        Return<void> qr = session->getCaptureRequestMetadataQueue(
+                            [&](const MQDescriptorSync<uint8_t>& desc) {
+                                if (desc.isHandleValid()) {
+                                    g_req_mq = std::make_unique<RequestMetadataQueue>(desc, true);
+                                }
+                            });
+                        (void)qr.isOk();
+                        Return<void> qres = session->getCaptureResultMetadataQueue(
+                            [&](const MQDescriptorSync<uint8_t>& desc) {
+                                if (desc.isHandleValid()) {
+                                    g_res_mq = std::make_unique<RequestMetadataQueue>(desc, true);
+                                }
+                            });
+                        (void)qres.isOk();
+                    }
+                }
+                fprintf(stderr, "hybrisdroid-camera-host: open(%s) -> status=%u req_mq=%d res_mq=%d\n",
+                        name.c_str(), static_cast<uint32_t>(open_st),
+                        g_req_mq ? 1 : 0, g_res_mq ? 1 : 0);
                 hdcam::send_msg_fds(fd, static_cast<uint32_t>(open_st), nullptr, 0, nullptr, 0);
                 break;
             }
@@ -480,7 +526,19 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
                     cr.fmqSettingsSize = 0;
                     std::vector<uint8_t> settings;
                     r.read_bytes(&settings);
-                    if (!settings.empty()) cr.settings = settings;
+                    if (!settings.empty()) {
+                        bool wrote_mq = false;
+                        {
+                            std::lock_guard<std::mutex> lk(g_mq_mu);
+                            if (g_req_mq && g_req_mq->write(settings.data(), settings.size())) {
+                                cr.fmqSettingsSize = static_cast<uint32_t>(settings.size());
+                                wrote_mq = true;
+                            }
+                        }
+                        if (!wrote_mq) {
+                            cr.settings = settings;
+                        }
+                    }
                     uint32_t nbufs = r.u32();
                     cr.outputBuffers.resize(nbufs);
                     for (uint32_t j = 0; j < nbufs && r.ok(); j++) {
@@ -570,6 +628,11 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
                     clear_buffer_cache(buf_cache);
                     (void)session->close().isOk();
                     session = nullptr;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(g_mq_mu);
+                    g_req_mq.reset();
+                    g_res_mq.reset();
                 }
                 {
                     std::lock_guard<std::mutex> lk(g_cb_mu);
