@@ -133,10 +133,9 @@ service power /vendor/bin/hw/android.hardware.power-service.lineage-libperfmgr
     group system
     disabled
 
-service hybrisdroid_health /vendor/bin/hw/android.hardware.health-service.qti
-    setenv LD_PRELOAD /usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so
+service hybrisdroid_health /data/local/tmp/hybrisdroid-health
     class core
-    user root
+    user system
     group system
     disabled
 

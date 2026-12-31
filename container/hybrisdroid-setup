@@ -2,9 +2,13 @@
 # Prepare the isolated HybrisDroid LXC rootfs reusing host read-only Android partitions.
 set -eu
 
-PROFILE="${1:-/home/perry/Sailfish_OS/hybrisdroid/profiles/luigi.conf}"
-[ -f "$PROFILE" ] || { echo "Missing profile: $PROFILE" >&2; exit 1; }
-. "$PROFILE"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -n "${1:-}" ]; then
+    [ -f "$1" ] || { echo "Missing profile: $1" >&2; exit 1; }
+    eval "$("$SCRIPT_DIR/hybrisdroid-autoconfig" "$1")"
+else
+    eval "$("$SCRIPT_DIR/hybrisdroid-autoconfig")"
+fi
 
 ROOTFS="$CONTAINER_ROOT/rootfs"
 LXC_DIR="$CONTAINER_ROOT/lxc/hybrisdroid"
@@ -139,6 +143,11 @@ chmod 2775 "$SHARED_STORAGE" "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictur
 mkdir -p "$CONTAINER_ROOT/data/misc/apexdata/com.android.wifi" "$CONTAINER_ROOT/data/misc/wifi"
 chown 1000:1000 "$CONTAINER_ROOT/data/misc/apexdata/com.android.wifi" "$CONTAINER_ROOT/data/misc/wifi" 2>/dev/null || true
 chmod 770 "$CONTAINER_ROOT/data/misc/apexdata/com.android.wifi" "$CONTAINER_ROOT/data/misc/wifi" 2>/dev/null || true
+AUDIO_HAL_MOUNTS=""
+if [ -n "${AUDIO_HAL_NAME:-}" ]; then
+    AUDIO_HAL_MOUNTS="lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.64.so vendor/lib64/hw/$AUDIO_HAL_NAME none bind,ro,create=file,optional 0 0
+lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.32.so vendor/lib/hw/$AUDIO_HAL_NAME none bind,ro,create=file,optional 0 0"
+fi
 cat > "$LXC_DIR/config" <<EOF
 # HybrisDroid LXC configuration (generated from profile: $DEVICE_CODENAME)
 lxc.uts.name = hybrisdroid
@@ -178,8 +187,7 @@ lxc.mount.entry = $OVL_DIR/vendor_build.prop vendor/build.prop none bind,ro,crea
 lxc.mount.entry = $OVL_DIR/system_build.prop system/build.prop none bind,ro,create=file,optional 0 0
 lxc.mount.entry = $OVL_DIR/odm_build.prop odm/etc/build.prop none bind,ro,create=file,optional 0 0
 # Bind HybrisDroid PulseAudio bridge HAL (streams PCM to Sailfish PulseAudio via host hybrisdroid-audio)
-lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.64.so vendor/lib64/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
-lxc.mount.entry = $OVL_DIR/audio.primary.hybrisdroid.32.so vendor/lib/hw/audio.primary.holi.so none bind,ro,create=file,optional 0 0
+$AUDIO_HAL_MOUNTS
 # Mask host-owned radio features (Wi-Fi/BT/Telephony) so SystemServer skips unneeded services
 # Declare android.hardware.wifi feature backed by isolated HybrisDroidWifi Binder service
 # (reports WIFI_STATE_DISABLED with zero host Wi-Fi access) so GMS/apps never crash on null WifiManager.

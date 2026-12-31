@@ -1,0 +1,275 @@
+#!/bin/sh
+# HybrisDroid Zero-Config Runtime Auto-Detection (Multi-Device Sailfish OS)
+# Detects device codename, Android version/slot, partitions, display geometry,
+# cutout, Wayland/PulseAudio sockets, host user, GPU backend, and vendor audio
+# HAL name at runtime — NO user-supplied profile file or terminal setup needed.
+#
+# Usage:
+#   eval "$(hybrisdroid-autoconfig)"         # emit shell KEY="VALUE" assignments
+#   hybrisdroid-autoconfig --write <path>    # write generated config file
+#   hybrisdroid-autoconfig --summary         # human-readable summary
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="eval"
+OUT_PATH=""
+if [ "${1:-}" = "--write" ] && [ -n "${2:-}" ]; then
+    MODE="write"
+    OUT_PATH="$2"
+elif [ "${1:-}" = "--summary" ]; then
+    MODE="summary"
+elif [ -n "${1:-}" ] && [ -f "$1" ]; then
+    # Explicit profile/quirks override passed by caller
+    EXPLICIT_PROFILE="$1"
+fi
+
+# Helper: read an Android property from host getprop or build.prop files
+read_prop() {
+    key="$1"
+    val=""
+    if command -v getprop >/dev/null 2>&1; then
+        val="$(getprop "$key" 2>/dev/null || true)"
+    fi
+    if [ -z "$val" ]; then
+        for f in /vendor/build.prop /odm/etc/build.prop /system/build.prop /product/build.prop /system_ext/etc/build.prop; do
+            [ -r "$f" ] || continue
+            val="$(grep -m1 "^${key}=" "$f" 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)"
+            [ -n "$val" ] && break
+        done
+    fi
+    printf '%s' "$val"
+}
+
+# Helper: escape double quotes/backslashes for safe shell KEY="VALUE" output
+sh_quote() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g'
+}
+
+# 1. Device identity & Android build info
+# Prefer Sailfish/Mer /etc/hw-release (MER_HA_DEVICE / ID), then Android props
+read_hw_release() {
+    [ -r /etc/hw-release ] || return 0
+    grep -m1 "^$1=" /etc/hw-release 2>/dev/null | cut -d= -f2- | tr -d '"\r' || true
+}
+
+SAILFISH_DEVICE="$(read_hw_release MER_HA_DEVICE)"
+[ -n "$SAILFISH_DEVICE" ] || SAILFISH_DEVICE="$(read_hw_release ID)"
+PROP_DEVICE="$(read_prop ro.product.vendor.device)"
+[ -n "$PROP_DEVICE" ] || PROP_DEVICE="$(read_prop ro.product.device)"
+[ -n "$PROP_DEVICE" ] || PROP_DEVICE="$(read_prop ro.product.odm.device)"
+[ -n "$PROP_DEVICE" ] || PROP_DEVICE="$(read_prop ro.build.product)"
+SOC_PLATFORM="$(read_prop ro.board.platform)"
+
+DEVICE_CODENAME="${SAILFISH_DEVICE:-${PROP_DEVICE:-generic}}"
+
+ANDROID_VERSION="$(read_prop ro.build.version.release)"
+[ -n "$ANDROID_VERSION" ] || ANDROID_VERSION="14"
+
+ANDROID_BUILD_RAW="$(read_prop ro.build.id)"
+ANDROID_BUILD="$(printf '%s' "$ANDROID_BUILD_RAW" | cut -d. -f1 | tr '[:upper:]' '[:lower:]')"
+[ -n "$ANDROID_BUILD" ] || ANDROID_BUILD="unknown"
+
+SLOT_SUFFIX="$(tr ' ' '\n' < /proc/cmdline 2>/dev/null | grep -m1 '^androidboot.slot_suffix=' | cut -d= -f2- || true)"
+[ -n "$SLOT_SUFFIX" ] || SLOT_SUFFIX="auto"
+
+# 2. Isolated binderfs nodes (never collide with host /dev/binder*)
+BINDER_DEV="${BINDER_DEV:-puddlejumper}"
+VNDBINDER_DEV="${VNDBINDER_DEV:-vndpuddlejumper}"
+HWBINDER_DEV="${HWBINDER_DEV:-hwpuddlejumper}"
+
+# 3. Container storage (Sailfish /home LVM, never rootfs)
+CONTAINER_ROOT="${CONTAINER_ROOT:-/home/.hybrisdroid}"
+CONTAINER_DATA="${CONTAINER_DATA:-$CONTAINER_ROOT/data}"
+CONTAINER_OVERLAY="${CONTAINER_OVERLAY:-$CONTAINER_ROOT/overlay}"
+
+# 4. Primary Sailfish user (defaultuser / nemo, UID >= 100000)
+HOST_USER="${HOST_USER:-}"
+HOST_UID="${HOST_UID:-}"
+HOST_GID="${HOST_GID:-}"
+if [ -z "$HOST_USER" ] || [ -z "$HOST_UID" ]; then
+    for candidate in defaultuser nemo; do
+        if id "$candidate" >/dev/null 2>&1; then
+            HOST_USER="$candidate"
+            HOST_UID="$(id -u "$candidate")"
+            HOST_GID="$(id -g "$candidate")"
+            break
+        fi
+    done
+fi
+if [ -z "$HOST_USER" ] && [ -r /etc/passwd ]; then
+    line="$(awk -F: '$3 >= 100000 && $3 < 65534000 {print $1":"$3":"$4; exit}' /etc/passwd 2>/dev/null || true)"
+    if [ -n "$line" ]; then
+        HOST_USER="${line%%:*}"
+        rest="${line#*:}"
+        HOST_UID="${rest%%:*}"
+        HOST_GID="${rest#*:}"
+    fi
+fi
+[ -n "$HOST_USER" ] || HOST_USER="defaultuser"
+[ -n "$HOST_UID" ] || HOST_UID="100000"
+[ -n "$HOST_GID" ] || HOST_GID="100000"
+
+# 5. Host Wayland & PulseAudio sockets
+HOST_WAYLAND_SOCKET=""
+for sock in /run/display/wayland-0 "/run/user/${HOST_UID}/wayland-0"; do
+    if [ -S "$sock" ]; then
+        HOST_WAYLAND_SOCKET="$sock"
+        break
+    fi
+done
+[ -n "$HOST_WAYLAND_SOCKET" ] || HOST_WAYLAND_SOCKET="/run/display/wayland-0"
+
+HOST_PULSE_SOCKET="/run/user/${HOST_UID}/pulse/native"
+
+# 6. GPU backend
+GPU_BACKEND="hybris-wlegl"
+if [ -e /dev/kgsl-3d0 ]; then
+    GPU_BACKEND="hybris-wlegl"
+elif [ -e /dev/dri/renderD128 ] && [ ! -e /dev/kgsl-3d0 ]; then
+    GPU_BACKEND="mesa-drm"
+fi
+
+# 7. Display geometry, DPI & top cutout (via Sailfish dconf, fb/drm fallback)
+dconf_read_host() {
+    if command -v dconf >/dev/null 2>&1; then
+        su - "$HOST_USER" -c "dconf read $1" 2>/dev/null || true
+    fi
+}
+
+LCD_WIDTH="$(dconf_read_host /lipstick/screen/primary/width | tr -cd '0-9')"
+LCD_HEIGHT="$(dconf_read_host /lipstick/screen/primary/height | tr -cd '0-9')"
+if [ -z "$LCD_WIDTH" ] || [ -z "$LCD_HEIGHT" ]; then
+    if [ -r /sys/class/graphics/fb0/virtual_size ]; then
+        vsz="$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null || true)"
+        LCD_WIDTH="${vsz%,*}"
+        raw_h="${vsz#*,}"
+        # virtual_size height is often 2x or 3x buffered; keep width-reasonable fallback
+        if [ -n "$LCD_WIDTH" ] && [ "$LCD_WIDTH" -gt 0 ] 2>/dev/null; then
+            if [ -n "$raw_h" ] && [ "$raw_h" -le "$((LCD_WIDTH * 3))" ] 2>/dev/null; then
+                LCD_HEIGHT="$raw_h"
+            fi
+        fi
+    fi
+fi
+[ -n "$LCD_WIDTH" ] && [ "$LCD_WIDTH" -ge 320 ] 2>/dev/null || LCD_WIDTH="1080"
+[ -n "$LCD_HEIGHT" ] && [ "$LCD_HEIGHT" -ge 480 ] 2>/dev/null || LCD_HEIGHT="2400"
+
+LCD_DENSITY="$(dconf_read_host /lipstick/screen/primary/physicalDotsPerInch \
+    | python3 -c "import sys; s=sys.stdin.read().strip(); print(round(float(s)) if s else '')" 2>/dev/null || true)"
+[ -n "$LCD_DENSITY" ] && [ "$LCD_DENSITY" -ge 120 ] && [ "$LCD_DENSITY" -le 720 ] 2>/dev/null || LCD_DENSITY="391"
+
+CUTOUT_TOP_PX="$(dconf_read_host /desktop/sailfish/silica/cutouts \
+    | python3 -c "import ast,sys; s=sys.stdin.read().strip(); rects=ast.literal_eval(s) if s else []; print(max((int(r[1])+int(r[3]) for r in rects if len(r)>=4 and int(r[1])==0), default=0))" 2>/dev/null || true)"
+echo "${CUTOUT_TOP_PX:-}" | grep -Eq '^[0-9]+$' || CUTOUT_TOP_PX="0"
+
+# 8. Host vendor audio HAL filename (e.g. audio.primary.holi.so, mt6789, etc.)
+AUDIO_HAL_NAME=""
+for so in /vendor/lib64/hw/audio.primary.*.so /vendor/lib/hw/audio.primary.*.so; do
+    [ -e "$so" ] || continue
+    base="$(basename "$so")"
+    case "$base" in
+        audio.primary.default.so|audio.primary.r_submix.so|audio.primary.stub.so|audio.primary.usb.so|audio.primary.bluetooth.so|audio.primary.a2dp.so)
+            continue
+            ;;
+        *)
+            AUDIO_HAL_NAME="$base"
+            break
+            ;;
+    esac
+done
+
+# 9. Networking defaults
+BRIDGE_IF="${BRIDGE_IF:-hybrisdroid0}"
+BRIDGE_IP="${BRIDGE_IP:-192.168.241.1}"
+DHCP_RANGE="${DHCP_RANGE:-192.168.241.2,192.168.241.254}"
+
+# 10. Host read-only Android partitions present on this device
+HOST_ANDROID_MOUNTS=""
+for m in /system /system_ext /product /vendor /odm /apex; do
+    [ -d "$m" ] && HOST_ANDROID_MOUNTS="${HOST_ANDROID_MOUNTS:+$HOST_ANDROID_MOUNTS }$m"
+done
+
+# 11. Hardware codec quirk defaults (overridden silently by quirks/<codename>.conf)
+DISABLED_HW_CODECS=""
+DISABLED_SW_CODECS=""
+QUIRKS_FILE=""
+
+if [ -n "${EXPLICIT_PROFILE:-}" ]; then
+    QUIRKS_FILE="$EXPLICIT_PROFILE"
+else
+    for candidate in "$DEVICE_CODENAME" "${PROP_DEVICE:-}" "${SOC_PLATFORM:-}"; do
+        [ -n "$candidate" ] || continue
+        for q in \
+            "$SCRIPT_DIR/../quirks/${candidate}.conf" \
+            "/usr/share/hybrisdroid/quirks/${candidate}.conf" \
+            "$CONTAINER_ROOT/quirks/${candidate}.conf" \
+            "$SCRIPT_DIR/../profiles/${candidate}.conf" \
+            "$CONTAINER_ROOT/profiles/${candidate}.conf"
+        do
+            if [ -f "$q" ]; then
+                QUIRKS_FILE="$q"
+                break 2
+            fi
+        done
+    done
+fi
+
+if [ -n "$QUIRKS_FILE" ] && [ -f "$QUIRKS_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$QUIRKS_FILE"
+fi
+
+emit() {
+    cat <<EOF
+# Generated by hybrisdroid-autoconfig (codename=${DEVICE_CODENAME}, quirks=${QUIRKS_FILE:-none})
+DEVICE_CODENAME="$(sh_quote "$DEVICE_CODENAME")"
+ANDROID_VERSION="$(sh_quote "$ANDROID_VERSION")"
+ANDROID_BUILD="$(sh_quote "$ANDROID_BUILD")"
+SLOT_SUFFIX="$(sh_quote "$SLOT_SUFFIX")"
+BINDER_DEV="$(sh_quote "$BINDER_DEV")"
+VNDBINDER_DEV="$(sh_quote "$VNDBINDER_DEV")"
+HWBINDER_DEV="$(sh_quote "$HWBINDER_DEV")"
+CONTAINER_ROOT="$(sh_quote "$CONTAINER_ROOT")"
+CONTAINER_DATA="$(sh_quote "$CONTAINER_DATA")"
+CONTAINER_OVERLAY="$(sh_quote "$CONTAINER_OVERLAY")"
+HOST_USER="$(sh_quote "$HOST_USER")"
+HOST_UID="$(sh_quote "$HOST_UID")"
+HOST_GID="$(sh_quote "$HOST_GID")"
+GPU_BACKEND="$(sh_quote "$GPU_BACKEND")"
+HOST_WAYLAND_SOCKET="$(sh_quote "$HOST_WAYLAND_SOCKET")"
+HOST_PULSE_SOCKET="$(sh_quote "$HOST_PULSE_SOCKET")"
+LCD_WIDTH="$(sh_quote "$LCD_WIDTH")"
+LCD_HEIGHT="$(sh_quote "$LCD_HEIGHT")"
+LCD_DENSITY="$(sh_quote "$LCD_DENSITY")"
+CUTOUT_TOP_PX="$(sh_quote "$CUTOUT_TOP_PX")"
+AUDIO_HAL_NAME="$(sh_quote "$AUDIO_HAL_NAME")"
+DISABLED_HW_CODECS="$(sh_quote "$DISABLED_HW_CODECS")"
+DISABLED_SW_CODECS="$(sh_quote "$DISABLED_SW_CODECS")"
+BRIDGE_IF="$(sh_quote "$BRIDGE_IF")"
+BRIDGE_IP="$(sh_quote "$BRIDGE_IP")"
+DHCP_RANGE="$(sh_quote "$DHCP_RANGE")"
+HOST_ANDROID_MOUNTS="$(sh_quote "$HOST_ANDROID_MOUNTS")"
+QUIRKS_FILE="$(sh_quote "$QUIRKS_FILE")"
+EOF
+}
+
+case "$MODE" in
+    write)
+        mkdir -p "$(dirname "$OUT_PATH")"
+        emit > "$OUT_PATH"
+        chmod 644 "$OUT_PATH"
+        echo "hybrisdroid-autoconfig: wrote $OUT_PATH (device=$DEVICE_CODENAME, ${LCD_WIDTH}x${LCD_HEIGHT}@${LCD_DENSITY}dpi, cutout=${CUTOUT_TOP_PX}px, audio_hal=${AUDIO_HAL_NAME:-none}, quirks=${QUIRKS_FILE:-none})"
+        ;;
+    summary)
+        echo "device=${DEVICE_CODENAME} android=${ANDROID_VERSION} (${ANDROID_BUILD}) slot=${SLOT_SUFFIX}"
+        echo "user=${HOST_USER} (${HOST_UID}:${HOST_GID}) gpu=${GPU_BACKEND}"
+        echo "display=${LCD_WIDTH}x${LCD_HEIGHT}@${LCD_DENSITY}dpi cutout_top=${CUTOUT_TOP_PX}px"
+        echo "wayland=${HOST_WAYLAND_SOCKET} pulse=${HOST_PULSE_SOCKET}"
+        echo "audio_hal=${AUDIO_HAL_NAME:-none} bridge=${BRIDGE_IF} (${BRIDGE_IP})"
+        echo "mounts=${HOST_ANDROID_MOUNTS}"
+        echo "quirks=${QUIRKS_FILE:-none} disabled_hw_codecs=${DISABLED_HW_CODECS:-none}"
+        ;;
+    eval)
+        emit
+        ;;
+esac

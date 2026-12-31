@@ -6,15 +6,24 @@ set -eu
 # from systemd/ctld causes zygote64 SIGSEGV in __system_property_serial).
 umask 022
 
-PROFILE="${1:-/home/.hybrisdroid/profiles/luigi.conf}"
-[ -f "$PROFILE" ] || { echo "Missing profile: $PROFILE" >&2; exit 1; }
-. "$PROFILE"
+LXC_BASE=""
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROFILE_ARG="${1:-}"
+if [ -n "$PROFILE_ARG" ]; then
+    [ -f "$PROFILE_ARG" ] || { echo "Missing profile: $PROFILE_ARG" >&2; exit 1; }
+    eval "$("$SCRIPT_DIR/hybrisdroid-autoconfig" "$PROFILE_ARG")"
+else
+    eval "$("$SCRIPT_DIR/hybrisdroid-autoconfig")"
+fi
 
 LXC_BASE="$CONTAINER_ROOT/lxc"
-SCRIPT_DIR="$(dirname "$0")"
 
 if ! lxc-info -P "$LXC_BASE" -n hybrisdroid -s >/dev/null 2>&1; then
-    "$SCRIPT_DIR/hybrisdroid-setup" "$PROFILE"
+    if [ -n "$PROFILE_ARG" ]; then
+        "$SCRIPT_DIR/hybrisdroid-setup" "$PROFILE_ARG"
+    else
+        "$SCRIPT_DIR/hybrisdroid-setup"
+    fi
 fi
 
 # Ensure isolated binderfs nodes and bridge network exist after a full host reboot
@@ -256,7 +265,7 @@ fi
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/service call alarm 3 s16 "$HOST_TZ" >/dev/null 2>&1 || true
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/am broadcast -a android.intent.action.TIMEZONE_CHANGED --es time-zone "$HOST_TZ" >/dev/null 2>&1 || true
     fi
-    HOST_FMT24="$(su - defaultuser -c 'dconf read /sailfish/i18n/lc_timeformat24h' 2>/dev/null | tr -d "' " || true)"
+    HOST_FMT24="$(su - "${HOST_USER:-defaultuser}" -c 'dconf read /sailfish/i18n/lc_timeformat24h' 2>/dev/null | tr -d "' " || true)"
     if [ "$HOST_FMT24" = "12" ] || [ "$HOST_FMT24" = "24" ]; then
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/settings put system time_12_24 "$HOST_FMT24" >/dev/null 2>&1 || true
     fi
@@ -264,7 +273,7 @@ fi
     for op in COARSE_LOCATION FINE_LOCATION MONITOR_LOCATION MONITOR_HIGH_POWER_LOCATION; do
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/appops set com.google.android.gms "$op" allow >/dev/null 2>&1 || true
     done
-    HOST_SCHEME="$(su - defaultuser -c 'dconf read /desktop/jolla/theme/color_scheme' 2>/dev/null | tr -d " " || true)"
+    HOST_SCHEME="$(su - "${HOST_USER:-defaultuser}" -c 'dconf read /desktop/jolla/theme/color_scheme' 2>/dev/null | tr -d " " || true)"
     if [ "$HOST_SCHEME" = "0" ]; then
         lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/cmd uimode night yes >/dev/null 2>&1 || true
     elif [ "$HOST_SCHEME" = "1" ]; then
