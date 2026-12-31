@@ -101,6 +101,22 @@ def _sailfish_screen_locked() -> bool:
         return False
 
 
+def _on_tklock_mode_ind(mode) -> None:
+    """When Sailfish unlocks during a ringing call, auto-raise the call UI."""
+    global _pending_call
+    if str(mode) != "unlocked":
+        return
+    with _seen_lock:
+        pend = _pending_call
+        _pending_call = None
+    if not pend:
+        return
+    pkg, android_id, ts = pend
+    if time.monotonic() - ts <= 45.0:
+        print(f"hybrisdroid-notif: unlocked during call -> raising {pkg}", flush=True)
+        _trigger_open_intent(pkg, android_id, raise_card=True)
+
+
 def _sailfish_gsm_call_active() -> bool:
     """Check Sailfish org.nemomobile.voicecall so GSM calls take priority over VoIP."""
     try:
@@ -312,6 +328,7 @@ def _poll_loop() -> None:
 _seen_notifs: list[str] = []
 _seen_set: set[str] = set()
 _last_call_raise: dict[str, float] = {}
+_pending_call: tuple[str, str, float] | None = None
 _seen_lock = threading.Lock()
 NOTIF_APP_DIR = "/home/.hybrisdroid/data/data/org.hybrisdroid.home"
 NOTIF_SOCK_PATH = f"{NOTIF_APP_DIR}/files/notif.sock"
@@ -406,6 +423,9 @@ def _handle_post_json(data: dict) -> None:
             flush=True,
         )
         if locked:
+            global _pending_call
+            with _seen_lock:
+                _pending_call = (pkg, android_id, time.monotonic())
             try:
                 send_sailfish_notification(
                     app_label, title or app_label, text,
@@ -587,6 +607,15 @@ def main() -> int:
             _on_action_invoked,
             dbus_interface="org.freedesktop.Notifications",
             signal_name="ActionInvoked",
+        )
+    except Exception:
+        pass
+    try:
+        sys_bus = dbus.SystemBus()
+        sys_bus.add_signal_receiver(
+            _on_tklock_mode_ind,
+            dbus_interface="com.nokia.mce.signal",
+            signal_name="tklock_mode_ind",
         )
     except Exception:
         pass
