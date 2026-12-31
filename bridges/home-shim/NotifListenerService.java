@@ -243,6 +243,16 @@ public class NotifListenerService extends NotificationListenerService {
             || chLow.contains("call")
             || hasCallActions;
 
+        // Ended/missed calls on some apps still carry CATEGORY_CALL and the call channel
+        // (with FLAG_AUTO_CANCEL and no ongoing/insistent/fullScreenIntent). Treat those
+        // as normal missed-call notifications so they don't re-trigger call banners/unlock raise.
+        if (isCall
+                && (n.flags & Notification.FLAG_AUTO_CANCEL) != 0
+                && (n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_INSISTENT)) == 0
+                && n.fullScreenIntent == null) {
+            isCall = false;
+        }
+
         if (!isCall && (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
         if (isCall) {
             Log.i(TAG, "CALL_SEEN pkg=" + pkg + " ch=" + chLow
