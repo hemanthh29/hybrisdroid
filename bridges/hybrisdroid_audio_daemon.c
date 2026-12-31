@@ -162,7 +162,10 @@ static void set_low_latency_sockbuf(int fd, int sndbuf, int rcvbuf) {
 }
 
 static void handle_playback_conn(int conn) {
-    set_low_latency_sockbuf(conn, 4096, 4096);
+    /* 8192 B (doubled to 16 KB by Linux) caps queue at ~85 ms max: prevents
+     * the old 1.2-2.4s default socket delay while giving enough jitter margin
+     * to avoid underrun crackling on live VoIP calls. */
+    set_low_latency_sockbuf(conn, 8192, 8192);
     pa_sample_spec ss = {
         .format = PA_SAMPLE_S16LE,
         .rate = OUT_RATE,
@@ -170,8 +173,8 @@ static void handle_playback_conn(int conn) {
     };
     pa_buffer_attr attr;
     attr.maxlength = (uint32_t)-1;
-    attr.tlength = (uint32_t)pa_usec_to_bytes(30000, &ss);
-    attr.prebuf = (uint32_t)pa_usec_to_bytes(15000, &ss);
+    attr.tlength = (uint32_t)pa_usec_to_bytes(40000, &ss);
+    attr.prebuf = (uint32_t)pa_usec_to_bytes(20000, &ss);
     attr.minreq = (uint32_t)pa_usec_to_bytes(10000, &ss);
     attr.fragsize = (uint32_t)-1;
 

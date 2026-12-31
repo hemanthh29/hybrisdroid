@@ -83,7 +83,7 @@ static int ensure_connected(struct hd_stream_out* out) {
         close(fd);
         return -1;
     }
-    int sb = 4096;
+    int sb = 8192;
     setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof(sb));
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sb, sizeof(sb));
     out->out_fd = fd;
