@@ -26,7 +26,7 @@ flowchart TB
         DCONF["dconf / MCE / profiled / ngfd / geoclue"]
         CONN["wpa_supplicant / ConnMan<br/>(hybrisdroid0 excluded)"]
         SET["Sailfish Settings Plugin<br/>(hybrisdroid.qml + hybrisdroid-ctld)"]
-        WATCH["hybrisdroid-watcher / wm / notif /<br/>settings-sync / sensors-feed / wifi-scan"]
+        WATCH["hybrisdroid-watcher / wm / notif /<br/>telepathy-cm / settings-sync /<br/>sensors-feed / wifi-scan / doctor"]
     end
 
     subgraph LXC["Headless LXC Container (isolated binderfs + Seccomp=2)"]
@@ -34,9 +34,11 @@ flowchart TB
         PARTS["Read-only Host Android Partitions<br/>/system /system_ext /product /vendor /odm /apex<br/>(+ optional overlayfs for NikGapps / microG)"]
         SF["Stock Unmodified SurfaceFlinger<br/>(60↔120 Hz content detection)"]
         HWC["hybrisdroid-composer<br/>(IComposer@2.1 → android_wlegl v2)<br/>wl_buffer LRU cache + COMMIT_OK gate"]
-        AUDIO["audio.primary.hybrisdroid<br/>(PulseAudio speaker + mic HAL)"]
+        AUDIO["audio.primary.hybrisdroid<br/>(40/20ms, AUDIO_MODE_RINGTONE mute)"]
+        CAM["hybrisdroid-camera-proxy<br/>(ICameraProvider@2.4 → host proxy)"]
+        HLTH["hybrisdroid-health<br/>(uid=1000 IHealth V3 AIDL)"]
         SENS["hybrisdroid-sensors<br/>(ISensors@1.0, on-demand mask)"]
-        MEDIA["hybrisdroid_c2 (mediacodec, rt 4)<br/>+ 0-device cameraserver + idmap2d"]
+        MEDIA["hybrisdroid_c2 (mediacodec, rt 4)<br/>+ idmap2d"]
         SEC["keystore2 + hybrisdroid-keymaster<br/>(uid=1017, AES-256-GCM wrapped)"]
         APPS["Android Apps + hybrisdroid-home.apk<br/>+ HybrisDroidInput + HybrisDroidBackService<br/>+ HybrisDroidStatusBar.apk RRO"]
     end
@@ -51,6 +53,8 @@ flowchart TB
     APPS --> SF --> HWC
     INIT --- PARTS
     INIT --- MEDIA
+    INIT --- CAM
+    INIT --- HLTH
     INIT --- SEC
 ```
 
@@ -99,9 +103,12 @@ flowchart TB
 - `container/` — LXC config, `hybrisdroid.seccomp`, isolated `binderfs` helper, minimal headless `init.rc` (`idmap2d`, `0`-device `hybrisdroid_cameraserver`), `hybrisdroid-setup`, `hybrisdroid-start`, `hybrisdroid-optimize`, `hybrisdroid-uninstall`
 - `hwc-wayland/` — `IComposer@2.1` → `android_wlegl v2` wire client, `wl_buffer` LRU cache, `COMMIT_OK` task-sync gate (`build_composer.sh`)
 - `bridges/`
-  - **Audio & Haptics:** PulseAudio speaker/mic HAL (`20ms`/`40ms` buffers), `ngfd` haptics, `profiled` tone sync
+  - **Audio & Haptics:** Native C `libpulse` `hybrisdroid-audio-daemon` (`sink.primary_output`, `8192 B` `AF_UNIX` cap, `40/20 ms` buffers, 4-byte `S16_LE` stereo alignment, `0 ms` `AUDIO_MODE_RINGTONE` HAL mute + `/run/hybrisdroid/ring_mute`), `ngfd` haptics, `profiled` tone sync
+  - **Camera:** AppSupport-style `ICameraProvider@2.4` proxy bridge (`hybrisdroid-camera-host` + `hybrisdroid-camera-proxy`, host FMQ metadata queues, `configureStreams` caching, `/dev/video0` hidden from container)
+  - **VoIP CallKit:** `hybrisdroid-telepathy-cm` (`protocol=sip`, `telepathy/` manager + D-Bus activation) bridging standard Android `CATEGORY_CALL` / `CallStyle` calls into unmodified stock Sailfish `voicecall-ui-jolla` with `OPEN_NOTIF` Accept/Decline, `CALL_REMOVED` remote hangup, `EXTRA_CALL_PERSON` caller name, and synced `.desktop` app labels
   - **Sensors & Rotation:** `/run/sensord.sock` push feed (`hybrisdroid-sensors-feed`), `ISensors@1.0`, two-way `orientationLock` sync
-  - **Location & Network:** `geoclue` location helper, `hybrisdroid-wifi-scan`, `hybrisdroid-netd`, `hybrisdroid-dnsresolver`, ConnMan `main.conf.d` blacklist
+  - **Location & Network:** `geoclue` location helper, `hybrisdroid-wifi-scan` (`iw` live bitrate/freq), `HybrisDroidNet` (`WifiInfo` `COMPLETED` / link speed / frequency), `hybrisdroid-netd`, `hybrisdroid-dnsresolver`, ConnMan `main.conf.d` blacklist
+  - **Health & Diagnostics:** Non-root `hybrisdroid-health` (`uid=1000` `IHealth` V3 AIDL), `hybrisdroid-doctor`, `scripts/check-portability.sh`
   - **UI & Sync:** `hybrisdroid-settings-sync`, `cutout-overlay/` (`HybrisDroidStatusBar.apk`), `HybrisDroidInput`, `HybrisDroidBackService`, Wayland/`IClipboard` sync
   - **Apps & Notifications:** `hybrisdroid-home.apk` (`HOME` shim + `NotifListenerService` + `Telecom` `InCallService`), `hybrisdroid-notif`, `hybrisdroid-watcher`, `hybrisdroid-wm`, `hybrisdroid-install`, `hybrisdroid-intents`, `hybrisdroid-app-sync`, `HybrisDroidIcons`
   - **Storage & Security:** `hybrisdroid-vold`, AES-256-GCM AOSP software Keymaster 4.0, scoped SELinux shim, `hybrisdroid-security-audit`
@@ -127,8 +134,8 @@ flowchart TB
 - [x] **Phase 1 — Stability & Rotation:** Two-way zero-polling `orientationLock` sync, `user_rotation` snap on launch, `HybrisDroidInput` panel auto-detection & Wayland timestamps, `umask 022` boot hardening
 - [x] **Phase 2 — Sensors, Media & Performance:** On-demand `sensorfw` + `/run/sensord.sock` push feed (50 Hz motion, zero Nyquist aliasing), `META_DATA_FLUSH_COMPLETE`, `wifi-scan` auto-detect & busy-window cache, profile-driven `DISABLED_HW_CODECS` (masks broken `c2.qti.vp9.decoder` on `luigi`, keeps `c2.android.vp9.decoder`), `hybrisdroid_cameraserver` (0-device stub eliminating spam), `wl_buffer` dma-buf cache (`99.984%` hits), `hybrisdroid_c2` RT priority + SF composition cache, PulseAudio buffer tuning, dynamic `60 ↔ 120 Hz` refresh rate
 - [x] **Phase 3 — Display, Settings & Navigation:** Auto DPI from `dconf`, zero-polling two-way settings sync (brightness, auto-brightness, dark/light theme, 12/24h time), `idmap2d` + cutout-aware `HybrisDroidStatusBar.apk` (`100px` portrait / `28dp` landscape / `0px` navbar), `speed-profile` ART dexopt, `TYPE_ACCESSIBILITY_OVERLAY` draggable Back pill, root-screen Back card close, 3-way refresh rate selector in Sailfish Settings
-- [~] **Phase 4 — Multitasking & UX Polish:** Per-app Recents card switching + `COMMIT_OK` task-sync gate *(deployed, pending user sign-off)*; remaining: notification privacy (remove raw text from `logcat`), bidirectional `Sailfish → Android` clipboard, Camera2/mic universal pass, background media pause
-- [ ] **Phase 5 — Release Hardening:** BlueZ ↔ Android Bluetooth proxy evaluation, multi-device hardcode guard CI check, `hybrisdroid-doctor`, reproducible RPM builds
+- [x] **Phase 4 — Multitasking & UX Polish:** Per-app Recents card switching + `COMMIT_OK` task-sync gate, notification privacy (no raw content in `logcat`), lockscreen VoIP call banners & persistent expanded alerts, cross-app compatibility verified on WhatsApp & Instagram
+- [~] **Phase 5 — Release Hardening:** `hybrisdroid-autoconfig` + silent `quirks/`, non-root `hybrisdroid-health` (`IHealth` V3 AIDL), `hybrisdroid-doctor`, `scripts/check-portability.sh` CI guard (`0` hardcodes), AppSupport-style `ICameraProvider@2.4` proxy bridge (Aperture + WhatsApp video calls verified live), low-latency audio/mic hardening (`sink.primary_output`, `8192 B` `AF_UNIX` cap, `40/20 ms` buffers, 4-byte alignment, `0 ms` `AUDIO_MODE_RINGTONE` mute), `HybrisDroidNet` live link speed/freq/`COMPLETED`, and **`hybrisdroid-telepathy-cm`** native Sailfish `voicecall-ui` CallKit bridge (WhatsApp & Instagram verified live); remaining: 3rd-app camera/VoIP verification, `tombstoned` (optional), BlueZ proxy evaluation, reproducible RPM builds
 
 ## Quick Start (`luigi`)
 ```sh
