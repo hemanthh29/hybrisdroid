@@ -161,6 +161,10 @@ def send_sailfish_notification(
     hints: dict[str, object] = {
         "x-nemo-preview-summary": summary,
         "x-nemo-preview-body": body,
+        # Sailfish NotificationColumn.qml (lockscreen icon column) filters for
+        # priority >= 100. Set 120 for calls and 100 for standard app alerts so
+        # every Android app appears natively with its own grouped lockscreen icon.
+        "x-nemo-priority": dbus.Int32(120 if is_call else 100),
     }
     if icon:
         hints["x-nemo-icon"] = icon
