@@ -125,6 +125,34 @@ static bool connect_pulse(void) {
     return false;
 }
 
+static char g_playback_sink[128] = "";
+
+static void sink_info_cb(pa_context *c, const pa_sink_info *info, int eol, void *userdata) {
+    (void)c;
+    (void)userdata;
+    if (eol > 0) {
+        pa_threaded_mainloop_signal(g_ml, 0);
+        return;
+    }
+    if (info && info->name && strcmp(info->name, "sink.primary_output") == 0) {
+        strncpy(g_playback_sink, info->name, sizeof(g_playback_sink) - 1);
+    }
+}
+
+static void detect_playback_sink(void) {
+    pa_threaded_mainloop_lock(g_ml);
+    pa_operation *op = pa_context_get_sink_info_list(g_ctx, sink_info_cb, NULL);
+    if (op) {
+        while (g_running && pa_operation_get_state(op) == PA_OPERATION_RUNNING) {
+            pa_threaded_mainloop_wait(g_ml);
+        }
+        pa_operation_unref(op);
+    }
+    pa_threaded_mainloop_unlock(g_ml);
+    fprintf(stderr, "hybrisdroid-audio-daemon: playback sink=%s\n",
+            g_playback_sink[0] ? g_playback_sink : "<default>");
+}
+
 static void handle_playback_conn(int conn) {
     pa_sample_spec ss = {
         .format = PA_SAMPLE_S16LE,
@@ -162,7 +190,8 @@ static void handle_playback_conn(int conn) {
         PA_STREAM_AUTO_TIMING_UPDATE |
         PA_STREAM_INTERPOLATE_TIMING
     );
-    if (pa_stream_connect_playback(s, NULL, &attr, flags, NULL, NULL) < 0) {
+    const char *target_sink = g_playback_sink[0] ? g_playback_sink : NULL;
+    if (pa_stream_connect_playback(s, target_sink, &attr, flags, NULL, NULL) < 0) {
         fprintf(stderr, "hybrisdroid-audio-daemon: playback connect failed: %s\n",
                 pa_strerror(pa_context_errno(g_ctx)));
         pa_stream_unref(s);
@@ -413,6 +442,7 @@ int main(int argc, char **argv) {
     if (!connect_pulse()) {
         return 1;
     }
+    detect_playback_sink();
 
     pthread_t mic_tid;
     pthread_create(&mic_tid, NULL, mic_thread, NULL);
