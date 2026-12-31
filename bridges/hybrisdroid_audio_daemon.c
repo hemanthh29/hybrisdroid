@@ -133,8 +133,8 @@ static void handle_playback_conn(int conn) {
     };
     pa_buffer_attr attr;
     attr.maxlength = (uint32_t)-1;
-    attr.tlength = (uint32_t)pa_usec_to_bytes(40000, &ss);
-    attr.prebuf = (uint32_t)pa_usec_to_bytes(20000, &ss);
+    attr.tlength = (uint32_t)pa_usec_to_bytes(80000, &ss);
+    attr.prebuf = (uint32_t)pa_usec_to_bytes(40000, &ss);
     attr.minreq = (uint32_t)pa_usec_to_bytes(20000, &ss);
     attr.fragsize = (uint32_t)-1;
 
@@ -369,6 +369,13 @@ static void *mic_thread(void *arg) {
     return NULL;
 }
 
+static void *playback_worker(void *arg) {
+    int conn = (int)(intptr_t)arg;
+    handle_playback_conn(conn);
+    close(conn);
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "Usage: %s <out_sock_path> <in_sock_path>\n", argv[0]);
@@ -410,15 +417,21 @@ int main(int argc, char **argv) {
     pthread_t mic_tid;
     pthread_create(&mic_tid, NULL, mic_thread, NULL);
 
-    fprintf(stderr, "hybrisdroid-audio-daemon: listening on %s (mic: %s)\n", out_sock, in_sock);
+    fprintf(stderr, "hybrisdroid-audio-daemon: listening on %s (mic: %s, multi-stream playback)\n", out_sock, in_sock);
     while (g_running) {
         int conn = accept(g_out_srv, NULL, NULL);
         if (conn < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        handle_playback_conn(conn);
-        close(conn);
+        pthread_t ptid;
+        pthread_attr_t pattr;
+        pthread_attr_init(&pattr);
+        pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&ptid, &pattr, playback_worker, (void *)(intptr_t)conn) != 0) {
+            close(conn);
+        }
+        pthread_attr_destroy(&pattr);
     }
 
     g_running = 0;

@@ -13,6 +13,7 @@
 #define LOG_TAG "hybrisdroid-audio-hal"
 
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -37,10 +38,7 @@
 
 struct hd_audio_device {
     struct audio_hw_device dev;
-    pthread_mutex_t lock;
-    int out_fd;
     bool mic_mute;
-    uint32_t measured_latency_ms;
 };
 
 struct hd_stream_in {
@@ -57,6 +55,9 @@ struct hd_stream_in {
 struct hd_stream_out {
     struct audio_stream_out stream;
     struct hd_audio_device* dev;
+    pthread_mutex_t lock;
+    int out_fd;
+    uint32_t measured_latency_ms;
     uint32_t sample_rate;
     audio_channel_mask_t channel_mask;
     audio_format_t format;
@@ -70,8 +71,8 @@ static int64_t mono_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-static int ensure_connected(struct hd_audio_device* dev) {
-    if (dev->out_fd >= 0) return dev->out_fd;
+static int ensure_connected(struct hd_stream_out* out) {
+    if (out->out_fd >= 0) return out->out_fd;
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct sockaddr_un addr;
@@ -82,8 +83,8 @@ static int ensure_connected(struct hd_audio_device* dev) {
         close(fd);
         return -1;
     }
-    dev->out_fd = fd;
-    ALOGI("Connected to %s", AUDIO_SOCK_PATH);
+    out->out_fd = fd;
+    ALOGI("Connected stream to %s (rate=%u)", AUDIO_SOCK_PATH, out->sample_rate);
     return fd;
 }
 
@@ -101,14 +102,13 @@ static audio_format_t out_get_format(const struct audio_stream* s) {
 static int out_set_format(struct audio_stream* s, audio_format_t f) { (void)s; (void)f; return 0; }
 static int out_standby(struct audio_stream* s) {
     struct hd_stream_out* out = (struct hd_stream_out*)s;
-    struct hd_audio_device* dev = out->dev;
     out->next_write_ns = 0;
-    pthread_mutex_lock(&dev->lock);
-    if (dev->out_fd >= 0) {
-        close(dev->out_fd);
-        dev->out_fd = -1;
+    pthread_mutex_lock(&out->lock);
+    if (out->out_fd >= 0) {
+        close(out->out_fd);
+        out->out_fd = -1;
     }
-    pthread_mutex_unlock(&dev->lock);
+    pthread_mutex_unlock(&out->lock);
     return 0;
 }
 static int out_dump(const struct audio_stream* s, int fd) { (void)s; (void)fd; return 0; }
@@ -118,8 +118,8 @@ static char* out_get_parameters(const struct audio_stream* s, const char* keys) 
 }
 static uint32_t out_get_latency(const struct audio_stream_out* s) {
     const struct hd_stream_out* out = (const struct hd_stream_out*)s;
-    uint32_t lat = out->dev->measured_latency_ms;
-    return (lat >= 5 && lat <= 250) ? lat : 35;
+    uint32_t lat = out->measured_latency_ms;
+    return (lat >= 5 && lat <= 250) ? lat : 80;
 }
 static int out_set_volume(struct audio_stream_out* s, float l, float r) { (void)s; (void)l; (void)r; return -ENOSYS; }
 static audio_devices_t out_get_device(const struct audio_stream* s) { (void)s; return AUDIO_DEVICE_OUT_SPEAKER; }
@@ -136,8 +136,8 @@ static int out_get_next_write_timestamp(const struct audio_stream_out* s, int64_
 static int out_get_presentation_position(const struct audio_stream_out* s, uint64_t* frames,
                                          struct timespec* timestamp) {
     const struct hd_stream_out* out = (const struct hd_stream_out*)s;
-    uint64_t lat_ms = out->dev->measured_latency_ms;
-    if (lat_ms < 5 || lat_ms > 250) lat_ms = 50;
+    uint64_t lat_ms = out->measured_latency_ms;
+    if (lat_ms < 5 || lat_ms > 250) lat_ms = 80;
     uint64_t lat_frames = (lat_ms * out->sample_rate) / 1000ULL;
     if (frames) {
         *frames = out->written_frames > lat_frames ? (out->written_frames - lat_frames) : 0;
@@ -163,37 +163,57 @@ static int out_drain(struct audio_stream_out* s, audio_drain_type_t type) {
 
 static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, size_t bytes) {
     struct hd_stream_out* out = (struct hd_stream_out*)stream;
-    struct hd_audio_device* dev = out->dev;
 
-    pthread_mutex_lock(&dev->lock);
-    int fd = ensure_connected(dev);
+    pthread_mutex_lock(&out->lock);
+    int fd = ensure_connected(out);
     if (fd >= 0) {
         const uint8_t* p = (const uint8_t*)buffer;
         size_t sent = 0;
+        int retries = 0;
         while (sent < bytes) {
             ssize_t n = send(fd, p + sent, bytes - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
             if (n > 0) {
                 sent += (size_t)n;
+                retries = 0;
             } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                /* Wait briefly so we don't drop partial PCM frames and break L/R alignment */
-                break;
+                /* Wait for socket writability instead of dropping partial PCM frames
+                 * (which shifts 4-byte stereo S16_LE alignment and causes harsh noise). */
+                if (++retries > 5) {
+                    /* If we already sent part of a 4-byte frame, finish it or close cleanly
+                     * so the next write is guaranteed frame-aligned. */
+                    if (sent % 4 != 0) {
+                        close(out->out_fd);
+                        out->out_fd = -1;
+                    }
+                    break;
+                }
+                struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+                if (poll(&pfd, 1, 15) < 0 && errno != EINTR) {
+                    if (sent % 4 != 0) {
+                        close(out->out_fd);
+                        out->out_fd = -1;
+                    }
+                    break;
+                }
             } else if (n < 0 && errno == EINTR) {
                 continue;
             } else {
-                close(dev->out_fd);
-                dev->out_fd = -1;
+                close(out->out_fd);
+                out->out_fd = -1;
                 break;
             }
         }
         /* Pull any live measured latency (uint32_t ms) reported by the libpulse daemon */
-        uint32_t lat_ms = 0;
-        while (recv(fd, &lat_ms, sizeof(lat_ms), MSG_DONTWAIT) == (ssize_t)sizeof(lat_ms)) {
-            if (lat_ms >= 5 && lat_ms <= 250) {
-                dev->measured_latency_ms = lat_ms;
+        if (out->out_fd >= 0) {
+            uint32_t lat_ms = 0;
+            while (recv(fd, &lat_ms, sizeof(lat_ms), MSG_DONTWAIT) == (ssize_t)sizeof(lat_ms)) {
+                if (lat_ms >= 5 && lat_ms <= 250) {
+                    out->measured_latency_ms = lat_ms;
+                }
             }
         }
     }
-    pthread_mutex_unlock(&dev->lock);
+    pthread_mutex_unlock(&out->lock);
 
     /* Exact 1.000x real-time monotonic deadline pacing so audio never drifts
      * ahead of video or builds backlog inside pacat / PulseAudio. */
@@ -227,6 +247,9 @@ static int adev_open_output_stream(struct audio_hw_device* dev, audio_io_handle_
     if (!out) return -ENOMEM;
 
     out->dev = (struct hd_audio_device*)dev;
+    pthread_mutex_init(&out->lock, NULL);
+    out->out_fd = -1;
+    out->measured_latency_ms = 80;
     out->sample_rate = config && config->sample_rate ? config->sample_rate : DEFAULT_RATE;
     out->channel_mask = config && config->channel_mask ? config->channel_mask : AUDIO_CHANNEL_OUT_STEREO;
     out->format = AUDIO_FORMAT_PCM_16_BIT;
@@ -267,7 +290,11 @@ static int adev_open_output_stream(struct audio_hw_device* dev, audio_io_handle_
 
 static void adev_close_output_stream(struct audio_hw_device* dev, struct audio_stream_out* stream) {
     (void)dev;
-    free(stream);
+    if (!stream) return;
+    struct hd_stream_out* out = (struct hd_stream_out*)stream;
+    if (out->out_fd >= 0) close(out->out_fd);
+    pthread_mutex_destroy(&out->lock);
+    free(out);
 }
 
 static int adev_init_check(const struct audio_hw_device* dev) { (void)dev; return 0; }
@@ -449,10 +476,7 @@ static void adev_close_input_stream(struct audio_hw_device* dev, struct audio_st
 }
 static int adev_dump(const struct audio_hw_device* dev, int fd) { (void)dev; (void)fd; return 0; }
 static int adev_close(hw_device_t* device) {
-    struct hd_audio_device* adev = (struct hd_audio_device*)device;
-    if (adev->out_fd >= 0) close(adev->out_fd);
-    pthread_mutex_destroy(&adev->lock);
-    free(adev);
+    free(device);
     return 0;
 }
 
@@ -460,10 +484,6 @@ static int adev_open(const hw_module_t* module, const char* name, hw_device_t** 
     if (strcmp(name, AUDIO_HARDWARE_INTERFACE) != 0) return -EINVAL;
     struct hd_audio_device* adev = (struct hd_audio_device*)calloc(1, sizeof(*adev));
     if (!adev) return -ENOMEM;
-
-    pthread_mutex_init(&adev->lock, NULL);
-    adev->out_fd = -1;
-    adev->measured_latency_ms = 35;
 
     adev->dev.common.tag = HARDWARE_DEVICE_TAG;
     adev->dev.common.version = AUDIO_DEVICE_API_VERSION_2_0;
