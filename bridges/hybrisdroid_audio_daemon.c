@@ -182,10 +182,6 @@ static void handle_playback_conn(int conn) {
     pa_proplist *pl = pa_proplist_new();
     pa_proplist_sets(pl, PA_PROP_MEDIA_NAME, "HybrisDroid");
     pa_proplist_sets(pl, PA_PROP_APPLICATION_NAME, "hybrisdroid-audio");
-    /* Pin to Sailfish's low-latency sink.primary_output (~21 ms) from sample 0
-     * instead of sink.deep_buffer (~109 ms) via xpolicy's ipcall/phone role. */
-    pa_proplist_sets(pl, PA_PROP_MEDIA_ROLE, "phone");
-    pa_proplist_sets(pl, "policy.group", "ipcall");
 
     pa_threaded_mainloop_lock(g_ml);
     if (!g_ctx || pa_context_get_state(g_ctx) != PA_CONTEXT_READY) {
