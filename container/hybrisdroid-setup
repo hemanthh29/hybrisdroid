@@ -133,8 +133,13 @@ SHARED_STORAGE="/home/defaultuser/android_storage"
 mkdir -p "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictures" "$SHARED_STORAGE/Videos" \
          "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music" \
          "$SHARED_STORAGE/Android/data" "$SHARED_STORAGE/Android/obb" "$SHARED_STORAGE/Android/media"
-# Keep defaultuser ownership on host while allowing Android app UIDs (via group media_rw 1023) R/W access
-chown -R 100000:1023 "$SHARED_STORAGE" 2>/dev/null || chown -R 100000:100000 "$SHARED_STORAGE" 2>/dev/null || true
+# Keep defaultuser ownership on top-level shared dirs while allowing Android app UIDs
+# (via group media_rw 1023) R/W access — NEVER chown -R over per-app Android/{data,media,obb}/<pkg>
+# directories or apps will be locked out of their own media/voice-note storage.
+chown 100000:1023 "$SHARED_STORAGE" "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictures" \
+      "$SHARED_STORAGE/Videos" "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music" \
+      "$SHARED_STORAGE/Android" "$SHARED_STORAGE/Android/data" \
+      "$SHARED_STORAGE/Android/obb" "$SHARED_STORAGE/Android/media" 2>/dev/null || true
 chmod 2775 "$SHARED_STORAGE" "$SHARED_STORAGE/Downloads" "$SHARED_STORAGE/Pictures" \
            "$SHARED_STORAGE/Videos" "$SHARED_STORAGE/Documents" "$SHARED_STORAGE/Music" \
            "$SHARED_STORAGE/Android" "$SHARED_STORAGE/Android/data" \
