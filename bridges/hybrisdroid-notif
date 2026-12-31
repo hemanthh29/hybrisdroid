@@ -380,6 +380,58 @@ def _extract_call_action_ids(extra_actions: list | None) -> tuple[str, str]:
     return accept_id, decline_id
 
 
+_ring_lock = threading.Lock()
+_saved_ring_vol: int | None = None
+_ring_restore_timer: threading.Timer | None = None
+
+
+def _mute_android_ring() -> None:
+    """Temporarily mute Android STREAM_RING while Sailfish voicecall-ui rings."""
+    global _saved_ring_vol, _ring_restore_timer
+    with _ring_lock:
+        if _ring_restore_timer is not None:
+            _ring_restore_timer.cancel()
+        if _saved_ring_vol is None:
+            try:
+                out = subprocess.check_output(
+                    LXC + ["/system/bin/cmd", "media_session", "volume", "--stream", "2", "--get"],
+                    text=True, stderr=subprocess.STDOUT, timeout=3,
+                )
+                m = re.search(r"volume is (\d+)", out)
+                if m:
+                    vol = int(m.group(1))
+                    if vol > 0:
+                        _saved_ring_vol = vol
+            except Exception:
+                return
+        if _saved_ring_vol is not None:
+            subprocess.Popen(
+                LXC + ["/system/bin/cmd", "media_session", "volume", "--stream", "2", "--set", "0"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            _ring_restore_timer = threading.Timer(45.0, _restore_android_ring)
+            _ring_restore_timer.daemon = True
+            _ring_restore_timer.start()
+            print(f"hybrisdroid-notif: muted Android STREAM_RING (saved={_saved_ring_vol})", flush=True)
+
+
+def _restore_android_ring() -> None:
+    """Restore Android STREAM_RING after ringing ends or call is answered/declined."""
+    global _saved_ring_vol, _ring_restore_timer
+    with _ring_lock:
+        if _ring_restore_timer is not None:
+            _ring_restore_timer.cancel()
+            _ring_restore_timer = None
+        vol = _saved_ring_vol
+        _saved_ring_vol = None
+    if vol is not None:
+        subprocess.Popen(
+            LXC + ["/system/bin/cmd", "media_session", "volume", "--stream", "2", "--set", str(vol)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        print(f"hybrisdroid-notif: restored Android STREAM_RING={vol}", flush=True)
+
+
 def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
                           android_id: str, is_video: bool,
                           accept_id: str = "", decline_id: str = "") -> bool:
@@ -402,6 +454,7 @@ def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
             f"accept={bool(accept_id)} decline={bool(decline_id)}",
             flush=True,
         )
+        threading.Thread(target=_mute_android_ring, daemon=True).start()
         return True
     except Exception as exc:
         print(f"hybrisdroid-notif: VoipBridge unavailable ({exc}), using banner", flush=True)
@@ -409,6 +462,7 @@ def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
 
 
 def _voip_bridge_ended(android_id: str, pkg: str = "") -> None:
+    _restore_android_ring()
     try:
         os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
         bus = dbus.SessionBus()
@@ -701,6 +755,7 @@ def main() -> int:
         aid_s = str(action_id)
         act_s = str(action)
         print(f"hybrisdroid-notif: CallAction pkg={pkg_s} action={act_s} id={bool(aid_s)}", flush=True)
+        _restore_android_ring()
         if not aid_s:
             return
         _trigger_open_intent(pkg_s, aid_s, raise_card=(act_s == "accept"))
