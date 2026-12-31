@@ -293,6 +293,8 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
     sp<ICameraDeviceSession> session;
     sp<HostCbBridge> host_cb = new HostCbBridge();
     std::unordered_map<uint64_t, native_handle_t*> buf_cache;
+    std::vector<uint8_t> last_cfg_req;
+    std::vector<uint8_t> last_cfg_resp;
     uint32_t req_count_logged = 0;
 
     while (g_running) {
@@ -312,6 +314,30 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
                 w.u32(static_cast<uint32_t>(ids.size()));
                 for (const auto& id : ids) w.bytes(id.data(), id.size());
                 hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::OK), w.ptr(), w.size(), nullptr, 0);
+                break;
+            }
+
+            case hdcam::CMD_GET_VENDOR_TAGS: {
+                Status vt_st = Status::INTERNAL_ERROR;
+                hdcam::BufWriter w;
+                Return<void> vret = prov->getVendorTags(
+                    [&](Status st, const hidl_vec<android::hardware::camera::common::V1_0::VendorTagSection>& secs) {
+                        vt_st = st;
+                        w.u32(static_cast<uint32_t>(secs.size()));
+                        for (size_t i = 0; i < secs.size(); i++) {
+                            const auto& s = secs[i];
+                            w.bytes(s.sectionName.c_str(), s.sectionName.size());
+                            w.u32(static_cast<uint32_t>(s.tags.size()));
+                            for (size_t j = 0; j < s.tags.size(); j++) {
+                                const auto& t = s.tags[j];
+                                w.u32(t.tagId);
+                                w.bytes(t.tagName.c_str(), t.tagName.size());
+                                w.u32(static_cast<uint32_t>(t.tagType));
+                            }
+                        }
+                    });
+                (void)vret.isOk();
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(vt_st), w.ptr(), w.size(), nullptr, 0);
                 break;
             }
 
@@ -377,6 +403,8 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
                     (void)session->close().isOk();
                     session = nullptr;
                 }
+                last_cfg_req.clear();
+                last_cfg_resp.clear();
                 req_count_logged = 0;
                 // Reconnect if host provider restarted
                 if (prov == nullptr || !prov->ping().isOk()) {
@@ -464,6 +492,15 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
                     hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::CAMERA_DISCONNECTED), nullptr, 0, nullptr, 0);
                     break;
                 }
+                // Fast-path: return cached HalStreamConfiguration when the exact same
+                // stream config is resubmitted, avoiding 900ms CamX pipeline resets!
+                if (!last_cfg_resp.empty() && req == last_cfg_req) {
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::OK),
+                                        last_cfg_resp.data(),
+                                        static_cast<uint32_t>(last_cfg_resp.size()),
+                                        nullptr, 0);
+                    break;
+                }
                 hdcam::BufReader r(req.data(), req.size());
                 uint32_t nstreams = r.u32();
                 uint32_t opmode = r.u32();
@@ -502,6 +539,13 @@ void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
                         }
                     });
                 (void)cret.isOk();
+                if (st_out == Status::OK) {
+                    last_cfg_req = req;
+                    last_cfg_resp = w.buf();
+                } else {
+                    last_cfg_req.clear();
+                    last_cfg_resp.clear();
+                }
                 fprintf(stderr, "hybrisdroid-camera-host: configureStreams(%u) -> status=%u\n",
                         nstreams, static_cast<uint32_t>(st_out));
                 hdcam::send_msg_fds(fd, static_cast<uint32_t>(st_out), w.ptr(), w.size(), nullptr, 0);

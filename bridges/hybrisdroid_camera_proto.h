@@ -30,6 +30,7 @@ enum ProxyCmd : uint32_t {
     CMD_PROCESS_CAPTURE_REQ = 9,
     CMD_FLUSH = 10,
     CMD_CLOSE = 11,
+    CMD_GET_VENDOR_TAGS = 12,
 };
 
 enum CallbackCmd : uint32_t {
