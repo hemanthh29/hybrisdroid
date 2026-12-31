@@ -722,6 +722,10 @@ class Client {
                     if (it != mSurfToApp.end()) {
                         app_id = it->second;
                         need_switch = (kbd_surf != mActiveSurfaceId);
+                        if (!need_switch && mFrozen) {
+                            // Returned to the same app after Recents — resume live commits.
+                            mFrozen = false;
+                        }
                     }
                 }
                 ALOGI("wl_wire: wl_keyboard.enter app=%s surf=%u need_switch=%d",
@@ -733,12 +737,23 @@ class Client {
                 uint32_t kbd_surf = 0;
                 memcpy(&kbd_surf, p + 4, 4);
                 std::string app_id;
+                bool was_active = false;
                 {
                     std::lock_guard<std::mutex> lock(mSendMu);
                     auto it = mSurfToApp.find(kbd_surf);
-                    if (it != mSurfToApp.end()) app_id = it->second;
+                    if (it != mSurfToApp.end()) {
+                        app_id = it->second;
+                        was_active = (kbd_surf == mActiveSurfaceId);
+                    }
+                    if (was_active) {
+                        mFrozen = true;
+                    }
                 }
-                ALOGI("wl_wire: wl_keyboard.leave app=%s surf=%u", app_id.c_str(), kbd_surf);
+                ALOGI("wl_wire: wl_keyboard.leave app=%s surf=%u was_active=%d",
+                      app_id.c_str(), kbd_surf, was_active ? 1 : 0);
+                if (was_active && !app_id.empty()) {
+                    ALOGI("HybrisDroidLeave: %s", app_id.c_str());
+                }
             }
         } else if (oid == mTouchId && mOnTouch) {
             TouchEvent ev{};

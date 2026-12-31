@@ -23,6 +23,7 @@ LAUNCH_SOCK = "/run/hybrisdroid/launch.sock"
 DISPLAYED_RE = re.compile(r"Displayed\s+([a-zA-Z0-9._-]+)/([^\s:]+)")
 CLOSED_RE = re.compile(r"HybrisDroidClose:\s*([a-zA-Z0-9._-]+)")
 FOCUS_RE = re.compile(r"HybrisDroidFocus:\s*([a-zA-Z0-9._-]+)")
+LEAVE_RE = re.compile(r"HybrisDroidLeave:\s*([a-zA-Z0-9._-]+)")
 HOME_RE = re.compile(r"HybrisDroidHome.*:\s*HOME")
 PKG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
@@ -379,6 +380,24 @@ def main() -> int:
                     subprocess.run([WM_BIN, "close", pkg_to_close], check=False)
                 active_app_state["pkg"] = ""
                 last_pkg = ""
+                continue
+            ml = LEAVE_RE.search(line)
+            if ml:
+                pkg = ml.group(1)
+                if PKG_RE.match(pkg):
+                    try:
+                        # Save a private wl_shm snapshot of the outgoing app's own surface
+                        # so SurfaceFlinger reusing the shared dma-buf slot for the next app
+                        # can never overwrite this card's preview in Sailfish Recents.
+                        snap = "/data/local/tmp/hybrisdroid_snap.raw"
+                        subprocess.run(
+                            LXC + ["/system/bin/sh", "-c", f"/system/bin/screencap {snap}"],
+                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                        )
+                        subprocess.run([WM_BIN, "snapshot", pkg, snap], check=False)
+                        print(f"hybrisdroid-watcher: saved private snapshot on leave -> {pkg}", flush=True)
+                    except Exception:
+                        pass
                 continue
             mf = FOCUS_RE.search(line)
             if mf:
