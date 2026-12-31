@@ -4,6 +4,7 @@
 Uses standard freedesktop org.freedesktop.Notifications.Notify (susssasa{sv}i)
 on Sailfish's user session bus (/run/user/100000/dbus/user_bus_socket).
 """
+import hashlib
 import json
 import os
 import re
@@ -170,6 +171,8 @@ def send_sailfish_notification(
     if not suppress_banner:
         hints["x-nemo-preview-summary"] = summary
         hints["x-nemo-preview-body"] = body
+    else:
+        hints["x-nemo-feedback"] = ""
     if icon:
         hints["x-nemo-icon"] = icon
         hints["x-nemo-preview-icon"] = icon
@@ -288,10 +291,38 @@ def _poll_loop() -> None:
         time.sleep(2.5)
 
 
-_seen_notifs: set[str] = set()
+_seen_notifs: list[str] = []
+_seen_set: set[str] = set()
 _seen_lock = threading.Lock()
 NOTIF_APP_DIR = "/home/.hybrisdroid/data/data/org.hybrisdroid.home"
 NOTIF_SOCK_PATH = f"{NOTIF_APP_DIR}/files/notif.sock"
+SEEN_STORE = "/home/.hybrisdroid/notif_seen.json"
+SEEN_MAX = 500
+
+
+def _load_seen() -> None:
+    try:
+        with open(SEEN_STORE, "r", encoding="utf-8") as f:
+            items = json.load(f)
+        if isinstance(items, list):
+            for h in items[-SEEN_MAX:]:
+                if isinstance(h, str) and h not in _seen_set:
+                    _seen_notifs.append(h)
+                    _seen_set.add(h)
+    except Exception:
+        pass
+
+
+def _save_seen() -> None:
+    try:
+        os.makedirs(os.path.dirname(SEEN_STORE), exist_ok=True)
+        tmp = SEEN_STORE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(_seen_notifs[-SEEN_MAX:], f)
+        os.replace(tmp, SEEN_STORE)
+    except Exception:
+        pass
 
 
 def _handle_post_json(data: dict) -> None:
@@ -307,11 +338,17 @@ def _handle_post_json(data: dict) -> None:
         and "call back" not in tl
     )
     extra_actions = data.get("actions") if isinstance(data.get("actions"), list) else None
-    dedup = f"{pkg}|{when}|{title}|{text}"
+    dedup_raw = f"{pkg}|{when}|{title}|{text}"
+    dedup = hashlib.sha256(dedup_raw.encode("utf-8", errors="replace")).hexdigest()
     with _seen_lock:
-        if dedup in _seen_notifs or (not title and not text):
+        if dedup in _seen_set or (not title and not text):
             return
-        _seen_notifs.add(dedup)
+        _seen_notifs.append(dedup)
+        _seen_set.add(dedup)
+        if len(_seen_notifs) > SEEN_MAX:
+            old = _seen_notifs.pop(0)
+            _seen_set.discard(old)
+        _save_seen()
     # For older replayed unread notifications (>60s), keep them in Sailfish Events
     # & lockscreen icons but omit the popup preview banner (never suppress calls).
     suppress_banner = False
@@ -502,6 +539,7 @@ def main() -> int:
         )
     except Exception:
         pass
+    _load_seen()
     threading.Thread(target=_private_socket_loop, daemon=True).start()
     threading.Thread(target=_listener_loop, daemon=True).start()
     threading.Thread(target=_telecom_listener_loop, daemon=True).start()
