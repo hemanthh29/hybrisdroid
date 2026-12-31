@@ -1,0 +1,13 @@
+[Unit]
+Description=HybrisDroid per-app Android runtime
+After=local-fs.target network.target dbus.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/.hybrisdroid/bin/hybrisdroid-start
+ExecStop=/bin/sh -c 'lxc-stop -P /home/.hybrisdroid/lxc -n hybrisdroid -k || true'
+
+[Install]
+WantedBy=multi-user.target

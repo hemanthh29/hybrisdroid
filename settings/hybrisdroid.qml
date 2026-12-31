@@ -7,10 +7,14 @@ Page {
 
     property bool running: false
     property bool cameraAndroid: false
+    property bool startOnBoot: false
     property string refreshMode: "dynamic"
+    property string displayScale: "auto"
     property bool busy: false
     property string ramText: "—"
     property string ipText: "—"
+    property string storageText: "—"
+    property string deviceText: "Auto-configured"
     property int appCount: 0
     property string statusNote: ""
 
@@ -37,12 +41,47 @@ Page {
         })
     }
 
+    function applyDisplayScale(mode) {
+        var label = (mode === "compact") ? "Compact" : ((mode === "larger") ? "Larger" : "Auto (device DPI)")
+        root.statusNote = "Applying " + label + " scaling..."
+        ctl.call("SetDisplayScale", [mode], function(ok) {
+            if (ok) {
+                root.displayScale = mode
+                root.statusNote = "Display scaling set to " + label
+            } else {
+                root.statusNote = "Failed to change display scaling"
+            }
+        }, function(err) {
+            root.statusNote = "Error: " + err
+        })
+    }
+
+    function runDoctor() {
+        if (busy) return
+        busy = true
+        statusNote = "Running health check..."
+        ctl.call("RunDoctor", [], function(summary) {
+            busy = false
+            statusNote = summary || "Health check complete"
+        }, function(err) {
+            busy = false
+            statusNote = "Error: " + err
+        })
+    }
+
     function refreshStatus() {
         ctl.call("GetStatus", [], function(isRunning, ram, ip, apps) {
             root.running = !!isRunning
             root.ramText = ram || "—"
             root.ipText = ip || "—"
             root.appCount = apps || 0
+            ctl.call("GetStartOnBoot", [], function(enabled) {
+                root.startOnBoot = !!enabled
+            })
+            ctl.call("GetStorageAndDevice", [], function(storage, device) {
+                root.storageText = storage || "—"
+                root.deviceText = device || "Auto-configured"
+            })
             if (root.running) {
                 ctl.call("GetCameraMode", [], function(enabled) {
                     root.cameraAndroid = !!enabled
@@ -51,6 +90,11 @@ Page {
                     var m = mode || "dynamic"
                     root.refreshMode = m
                     refreshCombo.currentIndex = (m === "60") ? 0 : ((m === "120") ? 2 : 1)
+                })
+                ctl.call("GetDisplayScale", [], function(mode) {
+                    var s = mode || "auto"
+                    root.displayScale = s
+                    scaleCombo.currentIndex = (s === "compact") ? 1 : ((s === "larger") ? 2 : 0)
                 })
             } else {
                 root.cameraAndroid = false
@@ -120,10 +164,10 @@ Page {
 
             TextSwitch {
                 id: cameraSwitch
-                text: "Android camera access"
+                text: "Allow Android camera access"
                 description: root.cameraAndroid
-                    ? "Assigned to Android (Sailfish Camera paused)"
-                    : "Assigned to Sailfish OS (auto-handoff on Camera launch)"
+                    ? "Shared via Camera2 proxy (Sailfish Camera stays ready)"
+                    : "Blocked inside Android (Sailfish OS only)"
                 checked: root.cameraAndroid
                 enabled: root.running && !root.busy
                 busy: root.busy
@@ -131,11 +175,39 @@ Page {
                     if (root.busy) return
                     var target = !root.cameraAndroid
                     root.busy = true
-                    root.statusNote = target ? "Switching camera to Android..." : "Returning camera to Sailfish..."
+                    root.statusNote = target ? "Enabling Android camera access..." : "Disabling Android camera access..."
                     ctl.call("SetCameraMode", [target], function(ok) {
                         root.busy = false
-                        root.statusNote = ok ? "Done" : "Camera handoff failed"
+                        root.statusNote = ok ? "Done" : "Camera toggle failed"
                         refreshTimer.restart()
+                    }, function(err) {
+                        root.busy = false
+                        root.statusNote = "Error: " + err
+                    })
+                }
+            }
+
+            TextSwitch {
+                id: bootSwitch
+                text: "Start on boot"
+                description: root.startOnBoot
+                    ? "HybrisDroid starts automatically when the phone boots"
+                    : "Manual start only (saves RAM at boot)"
+                checked: root.startOnBoot
+                enabled: !root.busy
+                busy: root.busy
+                onClicked: {
+                    if (root.busy) return
+                    var target = !root.startOnBoot
+                    root.busy = true
+                    ctl.call("SetStartOnBoot", [target], function(ok) {
+                        root.busy = false
+                        if (ok) {
+                            root.startOnBoot = target
+                            root.statusNote = target ? "Start on boot enabled" : "Start on boot disabled"
+                        } else {
+                            root.statusNote = "Failed to update boot setting"
+                        }
                     }, function(err) {
                         root.busy = false
                         root.statusNote = "Error: " + err
@@ -153,8 +225,18 @@ Page {
             }
 
             DetailItem {
+                label: "Device"
+                value: root.deviceText
+            }
+
+            DetailItem {
                 label: "Memory use"
                 value: root.running ? root.ramText : "0 MiB"
+            }
+
+            DetailItem {
+                label: "Android storage"
+                value: root.storageText
             }
 
             DetailItem {
@@ -197,6 +279,28 @@ Page {
                 }
             }
 
+            ComboBox {
+                id: scaleCombo
+                label: "Display scaling"
+                enabled: root.running && !root.busy
+                currentIndex: (root.displayScale === "compact") ? 1 : ((root.displayScale === "larger") ? 2 : 0)
+                description: "Adjusts Android app density (auto-detected from Sailfish OS)"
+                menu: ContextMenu {
+                    MenuItem {
+                        text: "Auto (device DPI)"
+                        onClicked: root.applyDisplayScale("auto")
+                    }
+                    MenuItem {
+                        text: "Compact"
+                        onClicked: root.applyDisplayScale("compact")
+                    }
+                    MenuItem {
+                        text: "Larger"
+                        onClicked: root.applyDisplayScale("larger")
+                    }
+                }
+            }
+
             ButtonLayout {
                 Button {
                     text: "Open Android Settings"
@@ -204,6 +308,12 @@ Page {
                     onClicked: {
                         ctl.call("OpenSettings", [])
                     }
+                }
+
+                Button {
+                    text: "Restart runtime"
+                    enabled: root.running && !root.busy
+                    onClicked: runAction("Restart", "Restarting HybrisDroid...")
                 }
             }
 
@@ -222,6 +332,14 @@ Page {
                     text: "Sync Android apps"
                     enabled: root.running && !root.busy
                     onClicked: runAction("SyncApps", "Syncing app icons & entries...")
+                }
+            }
+
+            ButtonLayout {
+                Button {
+                    text: "Run health check"
+                    enabled: !root.busy
+                    onClicked: root.runDoctor()
                 }
             }
 

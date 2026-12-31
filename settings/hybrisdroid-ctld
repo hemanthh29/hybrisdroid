@@ -106,6 +106,13 @@ class HybrisDroidControl(dbus.service.Object):
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
     def GetCameraMode(self):
+        # Proxy mode (AppSupport-style) shares Sailfish's camera without exposing /dev/video0
+        pr = subprocess.run(
+            ["pgrep", "-f", "hybrisdroid-camera-host"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if pr.returncode == 0:
+            return True
         r = subprocess.run(
             ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--", "/system/bin/test", "-e", "/dev/video0"],
             check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -168,6 +175,123 @@ class HybrisDroidControl(dbus.service.Object):
     @dbus.service.method(BUS_NAME, in_signature="i", out_signature="b")
     def SetRefreshRate(self, rate):
         return self.SetRefreshMode("60" if int(rate) <= 60 else "dynamic")
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
+    def Restart(self):
+        self.Stop()
+        return self.Start()
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
+    def GetStartOnBoot(self):
+        r = subprocess.run(
+            ["systemctl", "is-enabled", "hybrisdroid.service"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return r.returncode == 0
+
+    @dbus.service.method(BUS_NAME, in_signature="b", out_signature="b")
+    def SetStartOnBoot(self, enable):
+        action = "enable" if bool(enable) else "disable"
+        r = subprocess.run(
+            ["systemctl", action, "hybrisdroid.service"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return r.returncode == 0
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
+    def RunDoctor(self):
+        doc = os.path.join(BIN_DIR, "hybrisdroid-doctor")
+        if not os.path.exists(doc):
+            return "hybrisdroid-doctor not installed"
+        try:
+            out = subprocess.check_output(
+                ["bash", doc], text=True, stderr=subprocess.STDOUT, timeout=25,
+            )
+            for line in reversed(out.splitlines()):
+                s = line.strip()
+                if "pass" in s.lower() and "fail" in s.lower():
+                    return s
+            return "Health check complete"
+        except Exception as exc:
+            return f"Check failed: {exc}"
+
+    def _auto_dpi(self) -> int:
+        try:
+            out = subprocess.check_output(
+                ["dconf", "read", "/lipstick/screen/primary/physicalDotsPerInch"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            ).strip()
+            val = int(round(float(out)))
+            if 120 <= val <= 800:
+                return val
+        except Exception:
+            pass
+        return 0
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
+    def GetDisplayScale(self):
+        try:
+            out = subprocess.check_output(
+                ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--", "/system/bin/wm", "density"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            override = None
+            for line in out.splitlines():
+                if "Override density:" in line:
+                    override = int(line.split(":", 1)[1].strip())
+                    break
+            if override is None:
+                return "auto"
+            auto = self._auto_dpi()
+            if auto and abs(override - auto) <= 8:
+                return "auto"
+            if auto:
+                return "compact" if override < auto else "larger"
+            return "compact" if override < 380 else ("larger" if override > 415 else "auto")
+        except Exception:
+            return "auto"
+
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="b")
+    def SetDisplayScale(self, mode):
+        m = str(mode).strip().lower()
+        auto = self._auto_dpi()
+        if m == "compact":
+            target = str(max(240, int(round(auto * 0.90)))) if auto else "360"
+            cmd = ["/system/bin/wm", "density", target]
+        elif m == "larger":
+            target = str(min(640, int(round(auto * 1.12)))) if auto else "430"
+            cmd = ["/system/bin/wm", "density", target]
+        else:
+            cmd = ["/system/bin/wm", "density", str(auto)] if auto else ["/system/bin/wm", "density", "reset"]
+        r = subprocess.run(
+            ["lxc-attach", "-P", LXC_BASE, "-n", LXC_NAME, "--"] + cmd,
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return r.returncode == 0
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="ss")
+    def GetStorageAndDevice(self):
+        storage = "—"
+        try:
+            out = subprocess.check_output(
+                ["du", "-sh", "/home/.hybrisdroid/data"],
+                text=True, stderr=subprocess.DEVNULL, timeout=6,
+            )
+            storage = out.split()[0] if out.strip() else "—"
+        except Exception:
+            pass
+        device = "Auto-configured"
+        try:
+            with open("/etc/hw-release", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MER_HA_DEVICE="):
+                        name = line.split("=", 1)[1].strip().strip('"')
+                        if name:
+                            device = f"{name} • Auto-configured"
+                            break
+        except OSError:
+            pass
+        return (storage, device)
 
 
 def main() -> int:
