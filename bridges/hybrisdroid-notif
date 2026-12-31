@@ -361,8 +361,28 @@ def _save_seen() -> None:
         pass
 
 
+def _extract_call_action_ids(extra_actions: list | None) -> tuple[str, str]:
+    accept_id = ""
+    decline_id = ""
+    if not extra_actions:
+        return accept_id, decline_id
+    for act in extra_actions:
+        if not isinstance(act, dict):
+            continue
+        aid = str(act.get("id", "")).strip()
+        atitle = str(act.get("title", "")).strip().lower()
+        if not aid:
+            continue
+        if not accept_id and any(w in atitle for w in ("answer", "accept")):
+            accept_id = aid
+        elif not decline_id and any(w in atitle for w in ("decline", "reject", "hang", "end", "dismiss")):
+            decline_id = aid
+    return accept_id, decline_id
+
+
 def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
-                          android_id: str, is_video: bool) -> bool:
+                          android_id: str, is_video: bool,
+                          accept_id: str = "", decline_id: str = "") -> bool:
     """Hand an incoming Android VoIP call to Sailfish voicecall-ui via Telepathy CM.
 
     Returns True if accepted by org.hybrisdroid.VoipBridge, False to fall back
@@ -373,8 +393,15 @@ def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
         bus = dbus.SessionBus()
         obj = bus.get_object("org.hybrisdroid.VoipBridge", "/org/hybrisdroid/VoipBridge")
         iface = dbus.Interface(obj, "org.hybrisdroid.VoipBridge")
-        iface.IncomingCall(pkg, app_label, caller, android_id, bool(is_video))
-        print(f"hybrisdroid-notif: VoipBridge incoming pkg={pkg} video={is_video}", flush=True)
+        iface.IncomingCallWithActions(
+            pkg, app_label, caller, android_id, bool(is_video),
+            accept_id, decline_id,
+        )
+        print(
+            f"hybrisdroid-notif: VoipBridge incoming pkg={pkg} video={is_video} "
+            f"accept={bool(accept_id)} decline={bool(decline_id)}",
+            flush=True,
+        )
         return True
     except Exception as exc:
         print(f"hybrisdroid-notif: VoipBridge unavailable ({exc}), using banner", flush=True)
@@ -461,7 +488,9 @@ def _handle_post_json(data: dict) -> None:
             subprocess.Popen([NAV_BIN, "wakeup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # Prefer native Sailfish voicecall-ui (CallKit) via hybrisdroid-telepathy-cm;
         # fall back to the 45s Sailfish call banner if the CM is not running.
-        if _voip_bridge_incoming(pkg, app_label, title or app_label, android_id, is_video):
+        accept_id, decline_id = _extract_call_action_ids(extra_actions)
+        if _voip_bridge_incoming(pkg, app_label, title or app_label, android_id, is_video,
+                                 accept_id=accept_id, decline_id=decline_id):
             return
         try:
             send_sailfish_notification(

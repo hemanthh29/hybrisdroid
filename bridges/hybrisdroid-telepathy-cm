@@ -14,7 +14,7 @@ Session D-Bus names:
 """
 import signal
 import subprocess
-import sys
+import time
 
 import dbus
 import dbus.mainloop.glib
@@ -61,7 +61,7 @@ WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
 
 
 def _dispatch_android_action(pkg: str, android_id: str, action: str) -> None:
-    """Invoke accept/hangup on the Android call notification (never logs PII)."""
+    """Invoke accept/decline via NotifListenerService's OPEN_NOTIF broadcast."""
     if not android_id:
         return
     if action == "accept":
@@ -69,21 +69,26 @@ def _dispatch_android_action(pkg: str, android_id: str, action: str) -> None:
         subprocess.Popen(
             LXC + [
                 "/system/bin/am", "broadcast",
-                "-a", "org.hybrisdroid.home.ACTION_NOTIF",
+                "-a", "org.hybrisdroid.home.OPEN_NOTIF",
                 "-p", "org.hybrisdroid.home",
                 "--es", "id", android_id,
-                "--es", "action", "accept",
             ],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+        if pkg:
+            def _raise() -> None:
+                time.sleep(0.25)
+                subprocess.run([WM_BIN, "raise", pkg, pkg], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import threading
+            threading.Thread(target=_raise, daemon=True).start()
     elif action == "hangup":
         subprocess.Popen(
             LXC + [
                 "/system/bin/am", "broadcast",
-                "-a", "org.hybrisdroid.home.ACTION_NOTIF",
+                "-a", "org.hybrisdroid.home.OPEN_NOTIF",
                 "-p", "org.hybrisdroid.home",
                 "--es", "id", android_id,
-                "--es", "action", "decline",
             ],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
@@ -130,7 +135,8 @@ class CallChannel(dbus.service.Object):
 
     def __init__(self, conn: "VoipConnection", path: str, handle: int,
                  contact_id: str, pkg: str, app_label: str,
-                 android_id: str, is_video: bool):
+                 android_id: str, is_video: bool,
+                 accept_id: str = "", decline_id: str = ""):
         super().__init__(conn.bus, path)
         self.conn = conn
         self.path = dbus.ObjectPath(path)
@@ -139,6 +145,8 @@ class CallChannel(dbus.service.Object):
         self.pkg = pkg
         self.app_label = app_label
         self.android_id = android_id
+        self.accept_id = accept_id or android_id
+        self.decline_id = decline_id or android_id
         self.is_video = bool(is_video)
         self.state = CALL_STATE_INITIALISED
         self.closed = False
@@ -255,16 +263,17 @@ class CallChannel(dbus.service.Object):
     @dbus.service.method(IFACE_CALL1, in_signature="", out_signature="")
     def Accept(self):
         self._cancel_timeout()
-        print(f"hybrisdroid-telepathy-cm: call ACCEPTED pkg={self.pkg} video={self.is_video}", flush=True)
+        print(f"hybrisdroid-telepathy-cm: call ACCEPTED pkg={self.pkg} video={self.is_video} id={bool(self.accept_id)}", flush=True)
         self._set_state(CALL_STATE_ACCEPTED, REASON_USER_REQUESTED, self.conn.self_handle, "accepted")
         self._set_state(CALL_STATE_ACTIVE, REASON_USER_REQUESTED, self.conn.self_handle, "active")
-        _dispatch_android_action(self.pkg, self.android_id, "accept")
+        _dispatch_android_action(self.pkg, self.accept_id, "accept")
 
     @dbus.service.method(IFACE_CALL1, in_signature="uss", out_signature="")
     def Hangup(self, reason_code, detailed_reason, message):
         self._cancel_timeout()
-        print(f"hybrisdroid-telepathy-cm: call HANGUP pkg={self.pkg} reason={reason_code}", flush=True)
-        _dispatch_android_action(self.pkg, self.android_id, "hangup")
+        print(f"hybrisdroid-telepathy-cm: call HANGUP pkg={self.pkg} reason={reason_code} id={bool(self.decline_id)}", flush=True)
+        self.conn.mark_declined(self.pkg)
+        _dispatch_android_action(self.pkg, self.decline_id, "hangup")
         self.close_internal(REASON_USER_REQUESTED, self.conn.self_handle, "hangup")
 
     @dbus.service.method(IFACE_CHANNEL, in_signature="", out_signature="")
@@ -327,6 +336,10 @@ class VoipConnection(dbus.service.Object):
         self.handles: dict[int, str] = {1: "hybrisdroid-self"}
         self.rev_handles: dict[str, int] = {"hybrisdroid-self": 1}
         self.channels: dict[str, CallChannel] = {}
+        self._declined_at: dict[str, float] = {}
+
+    def mark_declined(self, pkg: str) -> None:
+        self._declined_at[pkg] = time.monotonic()
 
     def _get_or_create_handle(self, identifier: str) -> int:
         if identifier in self.rev_handles:
@@ -446,7 +459,11 @@ class VoipConnection(dbus.service.Object):
         return dbus.Dictionary({}, signature="sv")
 
     def open_incoming_call(self, pkg: str, app_label: str, caller: str,
-                           android_id: str, is_video: bool) -> str:
+                           android_id: str, is_video: bool,
+                           accept_id: str = "", decline_id: str = "") -> str:
+        # Suppress trailing re-posts for 5s right after the user declined a call.
+        if time.monotonic() - self._declined_at.get(pkg, 0.0) < 5.0:
+            return ""
         # Deduplicate per android_id AND per active pkg so re-posted ringing
         # notifications never spawn duplicate Call1 entries in voicecall-ui.
         if android_id in self.channels:
@@ -454,12 +471,19 @@ class VoipConnection(dbus.service.Object):
         for existing in self.channels.values():
             if existing.pkg == pkg and not existing.closed:
                 existing.android_id = android_id
+                if accept_id:
+                    existing.accept_id = accept_id
+                if decline_id:
+                    existing.decline_id = decline_id
                 return str(existing.path)
         contact_id = f"{caller} ({app_label})" if caller and app_label else (caller or app_label or pkg)
         handle = self._get_or_create_handle(contact_id)
         chan_path = f"{self.path}/CallChannel{self._next_chan}"
         self._next_chan += 1
-        ch = CallChannel(self, chan_path, handle, contact_id, pkg, app_label, android_id, is_video)
+        ch = CallChannel(
+            self, chan_path, handle, contact_id, pkg, app_label,
+            android_id, is_video, accept_id=accept_id, decline_id=decline_id,
+        )
         self.channels[android_id] = ch
         self.NewChannels(dbus.Array([(ch.path, ch.immutable_props())], signature="(oa{sv})"))
         print(f"hybrisdroid-telepathy-cm: incoming Call1 pkg={pkg} video={is_video} path={chan_path}", flush=True)
@@ -561,6 +585,14 @@ class VoipBridgeService(dbus.service.Object):
     def IncomingCall(self, pkg, app_label, caller, android_id, is_video):
         c = self.cm.ensure_default_connection()
         return c.open_incoming_call(str(pkg), str(app_label), str(caller), str(android_id), bool(is_video))
+
+    @dbus.service.method(BRIDGE_BUS, in_signature="ssssbss", out_signature="s")
+    def IncomingCallWithActions(self, pkg, app_label, caller, android_id, is_video, accept_id, decline_id):
+        c = self.cm.ensure_default_connection()
+        return c.open_incoming_call(
+            str(pkg), str(app_label), str(caller), str(android_id),
+            bool(is_video), accept_id=str(accept_id), decline_id=str(decline_id),
+        )
 
     @dbus.service.method(BRIDGE_BUS, in_signature="s", out_signature="b")
     def CallEnded(self, android_id):
