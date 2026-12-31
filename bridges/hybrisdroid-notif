@@ -187,6 +187,8 @@ def send_sailfish_notification(
     if not suppress_banner:
         hints["x-nemo-preview-summary"] = summary
         hints["x-nemo-preview-body"] = body
+        if is_call:
+            hints["x-nemo-preview-timeout"] = dbus.Int32(45000)
     else:
         hints["x-nemo-feedback"] = ""
     if icon:
@@ -215,9 +217,9 @@ def send_sailfish_notification(
         body,
         dbus.Array(actions, signature="s"),
         dbus.Dictionary(hints, signature="sv"),
-        # 0 = never expire (stay in Sailfish Events & lockscreen until dismissed/opened;
-        # Lipstick automatically hides the popup preview banner after a few seconds).
-        dbus.Int32(15000 if is_call else 0),
+        # 0 = never expire (stay in Sailfish Events & lockscreen until dismissed/opened).
+        # Calls stay up for 45s so the lockscreen alert doesn't expire mid-ring.
+        dbus.Int32(45000 if is_call else 0),
     )
     if pkg:
         with _notif_lock:
