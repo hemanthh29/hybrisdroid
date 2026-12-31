@@ -404,16 +404,33 @@ def main() -> int:
                     try:
                         # 1. Save a private wl_shm snapshot of the outgoing app's own surface
                         #    BEFORE parking on HomeActivity, so its Recents card stays exact
-                        #    and immune to SurfaceFlinger dma-buf slot reuse.
+                        #    and immune to SurfaceFlinger dma-buf slot reuse. Only attach if
+                        #    screencap succeeded and captured a valid non-empty frame (so a
+                        #    timeout/busy frame never replaces the card with black).
                         snap = "/data/local/tmp/hybrisdroid_snap.raw"
-                        subprocess.run(
-                            LXC + ["/system/bin/sh", "-c", f"/system/bin/screencap {snap}"],
-                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                        snap_host = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_snap.raw"
+                        try:
+                            if os.path.exists(snap_host):
+                                os.remove(snap_host)
+                        except OSError:
+                            pass
+                        sc = subprocess.run(
+                            LXC + ["/system/bin/screencap", snap],
+                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
                         )
-                        subprocess.run([WM_BIN, "snapshot", pkg, snap], check=False)
-                        # 2. Park Android on headless HomeActivity so the app officially runs
-                        #    onPause() -> onStop() (pauses Reels/video/audio & frees decode CPU,
-                        #    while true background ForegroundService media & calls keep running).
+                        if sc.returncode == 0 and os.path.exists(snap_host) and os.path.getsize(snap_host) > 1024:
+                            subprocess.run([WM_BIN, "snapshot", pkg, snap], check=False)
+                        else:
+                            print(f"hybrisdroid-watcher: screencap skipped/failed rc={sc.returncode} -> keeping existing card for {pkg}", flush=True)
+                        # 2. Send KEYCODE_MEDIA_PAUSE (127) so MediaSession/ExoPlayer audio
+                        #    stops immediately along with video when minimized (does not
+                        #    affect live VoIP/GSM calls).
+                        subprocess.run(
+                            LXC + ["/system/bin/input", "keyevent", "127"],
+                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+                        )
+                        # 3. Park Android on headless HomeActivity so the app officially runs
+                        #    onPause() -> onStop() (pauses Reels/video & frees decode CPU).
                         park_pending += 1
                         active_app_state["parked"] = True
                         subprocess.run(
@@ -421,7 +438,7 @@ def main() -> int:
                                    "-c", "android.intent.category.HOME"],
                             check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                         )
-                        print(f"hybrisdroid-watcher: snapshot saved + parked on HomeActivity -> {pkg} (pending={park_pending})", flush=True)
+                        print(f"hybrisdroid-watcher: parked on HomeActivity + paused media -> {pkg} (pending={park_pending})", flush=True)
                     except Exception:
                         pass
                 continue
