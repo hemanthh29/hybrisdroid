@@ -26,6 +26,7 @@
 #include <log/log.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <mutex>
 #include <signal.h>
 #include <stdint.h>
@@ -37,6 +38,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -249,9 +251,25 @@ int bind_unix_server(const char* path) {
     return srv;
 }
 
-void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& cb_sock_path) {
+static void clear_buffer_cache(std::unordered_map<uint64_t, native_handle_t*>& cache) {
+    for (auto& kv : cache) {
+        if (kv.second) {
+            native_handle_close(kv.second);
+            native_handle_delete(kv.second);
+        }
+    }
+    cache.clear();
+}
+
+static inline uint64_t buf_key(int32_t stream_id, uint64_t buf_id) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(stream_id)) << 32) ^ buf_id;
+}
+
+void handle_client(int fd, int cb_srv, sp<ICameraProvider>& prov) {
     sp<ICameraDeviceSession> session;
     sp<HostCbBridge> host_cb = new HostCbBridge();
+    std::unordered_map<uint64_t, native_handle_t*> buf_cache;
+    uint32_t req_count_logged = 0;
 
     while (g_running) {
         hdcam::MsgHdr h{};
@@ -331,26 +349,29 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
             case hdcam::CMD_OPEN: {
                 std::string name(reinterpret_cast<const char*>(req.data()), req.size());
                 if (session != nullptr) {
-                    session->close();
+                    clear_buffer_cache(buf_cache);
+                    (void)session->close().isOk();
                     session = nullptr;
                 }
-                // Connect callback socket to container proxy
+                req_count_logged = 0;
+                // Reconnect if host provider restarted
+                if (prov == nullptr || !prov->ping().isOk()) {
+                    prov = connect_host_provider();
+                }
+                // Accept callback socket connection from non-root container proxy
                 {
                     std::lock_guard<std::mutex> lk(g_cb_mu);
                     if (g_cb_fd >= 0) {
                         close(g_cb_fd);
                         g_cb_fd = -1;
                     }
-                    int cbfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                    struct timeval tv{2, 0};
+                    setsockopt(cb_srv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                    int cbfd = accept(cb_srv, nullptr, nullptr);
                     if (cbfd >= 0) {
-                        struct sockaddr_un cbaddr{};
-                        cbaddr.sun_family = AF_UNIX;
-                        strncpy(cbaddr.sun_path, cb_sock_path.c_str(), sizeof(cbaddr.sun_path) - 1);
-                        if (connect(cbfd, reinterpret_cast<struct sockaddr*>(&cbaddr), sizeof(cbaddr)) == 0) {
-                            g_cb_fd = cbfd;
-                        } else {
-                            close(cbfd);
-                        }
+                        g_cb_fd = cbfd;
+                    } else {
+                        fprintf(stderr, "hybrisdroid-camera-host: cb accept failed: %s\n", strerror(errno));
                     }
                 }
                 sp<ICameraDevice> dev = get_device_v3(prov, name);
@@ -359,10 +380,11 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
                     break;
                 }
                 Status open_st = Status::INTERNAL_ERROR;
-                dev->open(host_cb, [&](Status st, const sp<ICameraDeviceSession>& s) {
+                Return<void> oret = dev->open(host_cb, [&](Status st, const sp<ICameraDeviceSession>& s) {
                     open_st = st;
                     if (st == Status::OK) session = s;
                 });
+                (void)oret.isOk();
                 fprintf(stderr, "hybrisdroid-camera-host: open(%s) -> status=%u\n",
                         name.c_str(), static_cast<uint32_t>(open_st));
                 hdcam::send_msg_fds(fd, static_cast<uint32_t>(open_st), nullptr, 0, nullptr, 0);
@@ -419,7 +441,8 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
                 }
                 Status st_out = Status::INTERNAL_ERROR;
                 hdcam::BufWriter w;
-                session->configureStreams(
+                clear_buffer_cache(buf_cache);
+                Return<void> cret = session->configureStreams(
                     cfg, [&](Status st, const HalStreamConfiguration& hcfg) {
                         st_out = st;
                         w.u32(static_cast<uint32_t>(hcfg.streams.size()));
@@ -432,6 +455,7 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
                             w.u32(hs.maxBuffers);
                         }
                     });
+                (void)cret.isOk();
                 fprintf(stderr, "hybrisdroid-camera-host: configureStreams(%u) -> status=%u\n",
                         nstreams, static_cast<uint32_t>(st_out));
                 hdcam::send_msg_fds(fd, static_cast<uint32_t>(st_out), w.ptr(), w.size(), nullptr, 0);
@@ -470,11 +494,27 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
                         for (uint32_t k = 0; k < bnints; k++) ints[k] = r.i32();
                         if (bnfds > 0 || bnints > 0) {
                             if (fd_idx + bnfds > fds.size()) { r = hdcam::BufReader(nullptr, 0); break; }
-                            native_handle_t* nh = make_native_handle(fds, fd_idx, bnfds, ints);
+                            // Duplicate FDs into per-session cache keyed by (streamId, bufferId)
+                            std::vector<int> dup_fds(bnfds, -1);
+                            for (uint32_t k = 0; k < bnfds; k++) {
+                                dup_fds[k] = dup(fds[fd_idx + k]);
+                            }
                             fd_idx += bnfds;
+                            native_handle_t* nh = make_native_handle(dup_fds, 0, bnfds, ints);
                             if (nh) {
-                                alloc_handles.push_back(nh);
+                                uint64_t key = buf_key(b.streamId, b.bufferId);
+                                auto it = buf_cache.find(key);
+                                if (it != buf_cache.end() && it->second) {
+                                    native_handle_close(it->second);
+                                    native_handle_delete(it->second);
+                                }
+                                buf_cache[key] = nh;
                                 b.buffer.setTo(nh, false);
+                            }
+                        } else if (b.bufferId != 0) {
+                            auto it = buf_cache.find(buf_key(b.streamId, b.bufferId));
+                            if (it != buf_cache.end() && it->second) {
+                                b.buffer.setTo(it->second, false);
                             }
                         }
                         uint8_t has_acq = r.u8();
@@ -493,12 +533,21 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
                 uint32_t processed = 0;
                 if (r.ok()) {
                     hidl_vec<android::hardware::camera::device::V3_2::BufferCache> empty_caches;
-                    session->processCaptureRequest(
+                    Return<void> pret = session->processCaptureRequest(
                         creqs, empty_caches,
                         [&](Status st, uint32_t num) {
                             st_out = st;
                             processed = num;
                         });
+                    if (!pret.isOk()) {
+                        fprintf(stderr, "hybrisdroid-camera-host: processCaptureRequest IPC failed: %s\n",
+                                pret.description().c_str());
+                        st_out = Status::CAMERA_DISCONNECTED;
+                    } else if (req_count_logged < 3) {
+                        req_count_logged++;
+                        fprintf(stderr, "hybrisdroid-camera-host: processCaptureRequest #%u -> status=%u processed=%u\n",
+                                req_count_logged, static_cast<uint32_t>(st_out), processed);
+                    }
                 }
                 for (native_handle_t* nh : alloc_handles) native_handle_delete(nh);
                 close_fds(fds);
@@ -518,7 +567,8 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
 
             case hdcam::CMD_CLOSE: {
                 if (session) {
-                    session->close();
+                    clear_buffer_cache(buf_cache);
+                    (void)session->close().isOk();
                     session = nullptr;
                 }
                 {
@@ -542,7 +592,8 @@ void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& c
     }
 
     if (session) {
-        session->close();
+        clear_buffer_cache(buf_cache);
+        (void)session->close().isOk();
         session = nullptr;
     }
     std::lock_guard<std::mutex> lk(g_cb_mu);
@@ -577,10 +628,13 @@ int main(int argc, char** argv) {
     const char* sock_path = argv[1];
     std::string cb_sock_path = std::string(sock_path) + ".cb";
     int srv = bind_unix_server(sock_path);
-    if (srv < 0) {
+    int cb_srv = bind_unix_server(cb_sock_path.c_str());
+    if (srv < 0 || cb_srv < 0) {
         perror("bind_unix_server");
         return 1;
     }
+    chmod(sock_path, 0666);
+    chmod(cb_sock_path.c_str(), 0666);
 
     fprintf(stderr, "hybrisdroid-camera-host: listening on %s (cameras=%zu, cb=%s)\n",
             sock_path, get_camera_ids(prov).size(), cb_sock_path.c_str());
@@ -590,11 +644,13 @@ int main(int argc, char** argv) {
             if (errno == EINTR) continue;
             break;
         }
-        handle_client(cfd, prov, cb_sock_path);
+        handle_client(cfd, cb_srv, prov);
         close(cfd);
     }
 
+    close(cb_srv);
     close(srv);
+    unlink(cb_sock_path.c_str());
     unlink(sock_path);
     return 0;
 }
