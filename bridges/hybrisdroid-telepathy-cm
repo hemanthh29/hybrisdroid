@@ -29,6 +29,7 @@ BRIDGE_PATH = "/org/hybrisdroid/VoipBridge"
 IFACE_CM = "org.freedesktop.Telepathy.ConnectionManager"
 IFACE_CONN = "org.freedesktop.Telepathy.Connection"
 IFACE_REQUESTS = "org.freedesktop.Telepathy.Connection.Interface.Requests"
+IFACE_PRESENCE = "org.freedesktop.Telepathy.Connection.Interface.SimplePresence"
 IFACE_CHANNEL = "org.freedesktop.Telepathy.Channel"
 IFACE_CALL1 = "org.freedesktop.Telepathy.Channel.Type.Call1"
 IFACE_PROPS = "org.freedesktop.DBus.Properties"
@@ -264,7 +265,23 @@ class VoipConnection(dbus.service.Object):
 
     @dbus.service.method(IFACE_CONN, in_signature="", out_signature="as")
     def GetInterfaces(self):
-        return dbus.Array([IFACE_REQUESTS], signature="s")
+        return dbus.Array([IFACE_REQUESTS, IFACE_PRESENCE], signature="s")
+
+    @dbus.service.signal(IFACE_PRESENCE, signature="a{u(uss)}")
+    def PresencesChanged(self, presences):
+        pass
+
+    @dbus.service.method(IFACE_PRESENCE, in_signature="ss", out_signature="")
+    def SetPresence(self, status, status_message):
+        p = dbus.Struct((dbus.UInt32(2), dbus.String(status or "available"), dbus.String(status_message)),
+                        signature="uss")
+        self.PresencesChanged(dbus.Dictionary({self.self_handle: p}, signature="u(uss)"))
+
+    @dbus.service.method(IFACE_PRESENCE, in_signature="au", out_signature="a{u(uss)}")
+    def GetPresences(self, contacts):
+        p = dbus.Struct((dbus.UInt32(2), dbus.String("available"), dbus.String("")),
+                        signature="uss")
+        return dbus.Dictionary({dbus.UInt32(c): p for c in contacts}, signature="u(uss)")
 
     @dbus.service.method(IFACE_CONN, in_signature="", out_signature="u")
     def GetStatus(self):
@@ -282,6 +299,16 @@ class VoipConnection(dbus.service.Object):
     def RequestHandles(self, handle_type, ids):
         return dbus.Array([dbus.UInt32(self._get_or_create_handle(str(i))) for i in ids], signature="u")
 
+    @dbus.service.method(IFACE_PROPS, in_signature="ss", out_signature="v")
+    def Get(self, iface, prop):
+        props = self.GetAll(iface)
+        if prop in props:
+            return props[prop]
+        raise dbus.exceptions.DBusException(
+            f"Unknown property {iface}.{prop}",
+            name="org.freedesktop.DBus.Error.UnknownProperty",
+        )
+
     @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
         if iface == IFACE_REQUESTS:
@@ -292,6 +319,16 @@ class VoipConnection(dbus.service.Object):
             return dbus.Dictionary({
                 "Channels": ch_list,
                 "RequestableChannelClasses": dbus.Array([], signature="(a{sv}as)"),
+            }, signature="sv")
+        if iface == IFACE_PRESENCE:
+            return dbus.Dictionary({
+                "Statuses": dbus.Dictionary({
+                    "available": dbus.Struct((dbus.UInt32(2), dbus.Boolean(True), dbus.Boolean(True)),
+                                             signature="ubb"),
+                    "offline": dbus.Struct((dbus.UInt32(1), dbus.Boolean(True), dbus.Boolean(False)),
+                                           signature="ubb"),
+                }, signature="s(ubb)"),
+                "MaximumStatusMessageLength": dbus.UInt32(512),
             }, signature="sv")
         if iface == IFACE_CONN:
             return dbus.Dictionary({
@@ -351,6 +388,16 @@ class HybrisDroidCM(dbus.service.Object):
     def NewConnection(self, bus_name, obj_path, protocol):
         pass
 
+    @dbus.service.method(IFACE_PROPS, in_signature="ss", out_signature="v")
+    def Get(self, iface, prop):
+        props = self.GetAll(iface)
+        if prop in props:
+            return props[prop]
+        raise dbus.exceptions.DBusException(
+            f"Unknown property {iface}.{prop}",
+            name="org.freedesktop.DBus.Error.UnknownProperty",
+        )
+
     @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
         if iface == IFACE_CM:
@@ -360,7 +407,7 @@ class HybrisDroidCM(dbus.service.Object):
                     "voip": dbus.Dictionary({
                         "Parameters": self.GetParameters("voip"),
                         "Interfaces": dbus.Array([], signature="s"),
-                        "ConnectionInterfaces": dbus.Array([IFACE_REQUESTS], signature="s"),
+                        "ConnectionInterfaces": dbus.Array([IFACE_REQUESTS, IFACE_PRESENCE], signature="s"),
                         "RequestableChannelClasses": dbus.Array([], signature="(a{sv}as)"),
                         "VCardField": dbus.String(""),
                         "EnglishName": dbus.String("HybrisDroid VoIP"),
