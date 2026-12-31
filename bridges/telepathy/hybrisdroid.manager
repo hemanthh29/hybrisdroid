@@ -2,10 +2,10 @@
 BusName=org.freedesktop.Telepathy.ConnectionManager.hybrisdroid
 ObjectPath=/org/freedesktop/Telepathy/ConnectionManager/hybrisdroid
 
-[Protocol voip]
+[Protocol sip]
 param-account=s required
 default-account=hybrisdroid
-VCardField=x-voip
+VCardField=x-sip
 RequestableChannelClasses=call1-1on1-audio;call1-1on1-video;
 
 [call1-1on1-audio]
