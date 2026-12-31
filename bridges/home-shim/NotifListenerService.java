@@ -223,26 +223,44 @@ public class NotifListenerService extends NotificationListenerService {
         if (pkg == null || key == null) return;
 
         String ch = n.getChannelId();
+        String chLow = ch != null ? ch.toLowerCase() : "";
         boolean hasCallActions = false;
         if (n.actions != null) {
             for (Notification.Action act : n.actions) {
                 if (act == null || act.title == null) continue;
                 String t = act.title.toString().toLowerCase();
-                if (t.contains("answer") || t.contains("accept") || t.contains("decline") || t.contains("reject")) {
+                if (t.contains("answer") || t.contains("accept") || t.contains("decline")
+                        || t.contains("reject") || t.contains("hang up")) {
                     hasCallActions = true;
                     break;
                 }
             }
         }
+        boolean isRinging = (n.flags & Notification.FLAG_INSISTENT) != 0;
         boolean isCall = Notification.CATEGORY_CALL.equals(n.category)
             || n.fullScreenIntent != null
-            || (ch != null && ch.toLowerCase().contains("voip"))
+            || isRinging
+            || chLow.contains("voip")
+            || chLow.contains("call")
             || hasCallActions;
 
         // Skip silent ongoing / foreground-service status notifications
         // (e.g. "Checking for new messages", sync/backup progress) unless it's a call.
         if (!isCall && (n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE)) != 0) {
-            return;
+            // Also guard against calling apps that post incoming call alerts as ongoing
+            // without setting CATEGORY_CALL or a 'call' channel ID.
+            Bundle ex = n.extras;
+            CharSequence tx = ex != null ? ex.getCharSequence(Notification.EXTRA_TEXT) : null;
+            String txLow = tx != null ? tx.toString().toLowerCase() : "";
+            CharSequence ti = ex != null ? ex.getCharSequence(Notification.EXTRA_TITLE) : null;
+            String tiLow = ti != null ? ti.toString().toLowerCase() : "";
+            boolean looksLikeCall = txLow.contains("ringing") || txLow.contains("incoming call")
+                || txLow.contains("video call") || txLow.contains("voice call")
+                || tiLow.contains("incoming call");
+            if (!looksLikeCall) {
+                return;
+            }
+            isCall = true;
         }
 
         Bundle extras = n.extras;
