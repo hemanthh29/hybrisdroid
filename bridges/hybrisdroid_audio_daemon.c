@@ -133,9 +133,9 @@ static void handle_playback_conn(int conn) {
     };
     pa_buffer_attr attr;
     attr.maxlength = (uint32_t)-1;
-    attr.tlength = (uint32_t)pa_usec_to_bytes(45000, &ss);
-    attr.prebuf = (uint32_t)pa_usec_to_bytes(20000, &ss);
-    attr.minreq = (uint32_t)pa_usec_to_bytes(15000, &ss);
+    attr.tlength = (uint32_t)pa_usec_to_bytes(30000, &ss);
+    attr.prebuf = (uint32_t)pa_usec_to_bytes(15000, &ss);
+    attr.minreq = (uint32_t)pa_usec_to_bytes(10000, &ss);
     attr.fragsize = (uint32_t)-1;
 
     pa_proplist *pl = pa_proplist_new();

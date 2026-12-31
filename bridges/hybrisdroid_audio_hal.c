@@ -32,9 +32,9 @@
 #define AUDIO_SOCK_PATH "/dev/socket/hybrisdroid_audio"
 #define AUDIO_IN_SOCK_PATH "/dev/socket/hybrisdroid_audio_in"
 #define DEFAULT_RATE 48000
-#define DEFAULT_BUFFER_BYTES 4096
+#define DEFAULT_BUFFER_BYTES 1920
 #define DEFAULT_IN_RATE 16000
-#define DEFAULT_IN_BUFFER_BYTES 1280
+#define DEFAULT_IN_BUFFER_BYTES 640
 
 struct hd_audio_device {
     struct audio_hw_device dev;
@@ -215,11 +215,12 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
     }
     pthread_mutex_unlock(&out->lock);
 
-    /* Exact 1.000x real-time monotonic deadline pacing so audio never drifts
-     * ahead of video or builds backlog inside pacat / PulseAudio. */
+    /* Let PulseAudio pace connected streams directly off the hardware DMA clock
+     * (removes double-pacing latency). Fall back to monotonic nanosleep() only
+     * when the host daemon is disconnected so AudioFlinger never spins CPU. */
     uint64_t frames = bytes / 4;
     out->written_frames += frames;
-    if (frames > 0 && out->sample_rate > 0) {
+    if (fd < 0 && frames > 0 && out->sample_rate > 0) {
         int64_t dur_ns = (int64_t)((frames * 1000000000ULL) / out->sample_rate);
         int64_t now = mono_ns();
         if (out->next_write_ns == 0 || now - out->next_write_ns > 200000000LL) {
