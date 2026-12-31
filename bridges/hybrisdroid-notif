@@ -404,10 +404,11 @@ def _handle_post_json(data: dict) -> None:
         f"banner={not suppress_banner}",
         flush=True,
     )
-    # For full-screen incoming calls (has_intent + is_call):
-    # - Unlocked: wake & raise the native call UI directly with zero duplicate banner.
-    # - Locked: Sailfish blocks Android windows over the lockscreen, so also post
-    #   the incoming call notification with Answer/Decline actions on the lockscreen.
+    # For incoming VoIP calls (has_intent + is_call):
+    # - Always post a 45s Sailfish banner with Answer/Decline/Open actions so an
+    #   active Sailfish or Android app is never hijacked full-screen.
+    # - If Sailfish is locked, also wake the display and remember _pending_call
+    #   so unlocking (even without tapping the banner) opens the call screen.
     # Debounce per package (10s) since apps re-post CALL_SEEN updates while ringing.
     if is_call and android_id:
         now = time.monotonic()
@@ -418,26 +419,23 @@ def _handle_post_json(data: dict) -> None:
             _last_call_raise[pkg] = now
         locked = _sailfish_screen_locked()
         print(
-            f"hybrisdroid-notif: INCOMING CALL -> pkg={pkg} locked={locked} "
-            f"(raise={not locked})",
+            f"hybrisdroid-notif: INCOMING CALL -> pkg={pkg} locked={locked} (banner=True)",
             flush=True,
         )
         if locked:
             global _pending_call
             with _seen_lock:
                 _pending_call = (pkg, android_id, time.monotonic())
-            try:
-                send_sailfish_notification(
-                    app_label, title or app_label, text,
-                    pkg=pkg, android_id=android_id,
-                    extra_actions=extra_actions, is_call=True,
-                    suppress_banner=False,
-                )
-            except Exception as exc:
-                print(f"hybrisdroid-notif: call notify err: {exc}", flush=True)
             subprocess.Popen([NAV_BIN, "wakeup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            _trigger_open_intent(pkg, android_id, raise_card=True)
+        try:
+            send_sailfish_notification(
+                app_label, title or app_label, text,
+                pkg=pkg, android_id=android_id,
+                extra_actions=extra_actions, is_call=True,
+                suppress_banner=False,
+            )
+        except Exception as exc:
+            print(f"hybrisdroid-notif: call notify err: {exc}", flush=True)
         return
     try:
         send_sailfish_notification(
