@@ -106,6 +106,12 @@ class Client {
             if (mBoundSeat) {
                 mTouchId = allocIdLocked();
                 sendMsgLocked(mBoundSeat, 2 /* get_touch */, {mTouchId});
+                if (mDataDevMgrId) {
+                    mBoundDataDevMgr = bindGlobalLocked(mDataDevMgrId, "wl_data_device_manager", 1);
+                    mDataDeviceId = allocIdLocked();
+                    sendMsgLocked(mBoundDataDevMgr, 1 /* get_data_device */, {mDataDeviceId, mBoundSeat});
+                    ALOGI("wl_wire: bound wl_data_device id=%u (Sailfish->Android clipboard)", mDataDeviceId);
+                }
             }
         }
 
@@ -639,6 +645,7 @@ class Client {
                 else if (iface == "wl_shell") { mWlShellId = name; }
                 else if (iface == "xdg_wm_base") { mXdgWmBaseId = name; mXdgVer = ver; }
                 else if (iface == "wl_seat") { mSeatId = name; mSeatVer = ver; }
+                else if (iface == "wl_data_device_manager") { mDataDevMgrId = name; }
             }
         } else if (mExtSurfaceIds.count(oid)) {
             if (op == 0 /* qt_extended_surface.onscreen_visibility */ && plen >= 4) {
@@ -804,10 +811,78 @@ class Client {
                 ev.type = TouchEvent::CANCEL;
                 mOnTouch(ev);
             }
+        } else if (oid == mDataDeviceId) {
+            if (op == 0 /* data_offer */ && plen >= 4) {
+                uint32_t offer_id = 0;
+                memcpy(&offer_id, p, 4);
+                mDataOfferMime[offer_id] = "";
+            } else if (op == 5 /* selection */ && plen >= 4) {
+                uint32_t offer_id = 0;
+                memcpy(&offer_id, p, 4);
+                auto it = offer_id ? mDataOfferMime.find(offer_id) : mDataOfferMime.end();
+                if (it != mDataOfferMime.end() && !it->second.empty()) {
+                    std::string mime = it->second;
+                    mDataOfferMime.erase(it);
+                    int pfd[2] = {-1, -1};
+                    if (pipe2(pfd, O_CLOEXEC) == 0) {
+                        {
+                            std::lock_guard<std::mutex> lock(mSendMu);
+                            std::vector<uint32_t> words;
+                            uint32_t slen = static_cast<uint32_t>(mime.size() + 1);
+                            uint32_t padded = (slen + 3) & ~3u;
+                            words.resize(1 + padded / 4, 0);
+                            words[0] = slen;
+                            memcpy(words.data() + 1, mime.data(), mime.size());
+                            sendMsgWithFdLocked(offer_id, 1 /* receive */, words, pfd[1]);
+                            sendMsgLocked(offer_id, 2 /* destroy */, {});
+                            ::close(pfd[1]);
+                        }
+                        int rfd = pfd[0];
+                        std::thread([rfd]() {
+                            std::string data;
+                            data.reserve(1024);
+                            char buf[4096];
+                            struct pollfd pf{};
+                            pf.fd = rfd;
+                            pf.events = POLLIN;
+                            while (data.size() < 65536) {
+                                int rc = poll(&pf, 1, 500);
+                                if (rc <= 0) break;
+                                ssize_t n = ::read(rfd, buf, sizeof(buf));
+                                if (n <= 0) break;
+                                data.append(buf, static_cast<size_t>(n));
+                            }
+                            ::close(rfd);
+                            if (data.empty()) return;
+                            const char* tmp = "/data/local/tmp/hybrisdroid_clip_in.tmp";
+                            const char* dst = "/data/local/tmp/hybrisdroid_clip_in";
+                            int wfd = ::open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                            if (wfd >= 0) {
+                                (void)::write(wfd, data.data(), data.size());
+                                ::close(wfd);
+                                ::rename(tmp, dst);
+                                ALOGI("wl_wire: captured %zu chars from Sailfish clipboard", data.size());
+                            }
+                        }).detach();
+                    }
+                }
+            }
+        } else if (mDataOfferMime.count(oid) && op == 0 /* wl_data_offer.offer */ && plen >= 4) {
+            uint32_t slen = 0;
+            memcpy(&slen, p, 4);
+            if (slen > 1 && 4 + slen <= plen) {
+                std::string mime(reinterpret_cast<const char*>(p + 4), slen - 1);
+                if (mime == "text/plain;charset=utf-8") {
+                    mDataOfferMime[oid] = mime;
+                } else if (mime == "text/plain" && mDataOfferMime[oid].empty()) {
+                    mDataOfferMime[oid] = mime;
+                }
+            }
         } else if (op == 0 /* wl_buffer.release or wl_callback.done */) {
             if (oid != mRegistryId && oid != mBoundXdg && oid != mXdgSurfaceId &&
                 oid != mXdgToplevelId && !mShellSurfaceIds.count(oid) &&
-                !mExtSurfaceIds.count(oid) && oid != mTouchId && oid != mKeyboardId && oid != 1) {
+                !mExtSurfaceIds.count(oid) && oid != mTouchId && oid != mKeyboardId &&
+                oid != mDataDeviceId && !mDataOfferMime.count(oid) && oid != 1) {
                 bool isKnown = false;
                 {
                     std::lock_guard<std::mutex> lock(mBufMu);
@@ -844,6 +919,10 @@ class Client {
     uint32_t mBoundSeat = 0;
     uint32_t mTouchId = 0;
     uint32_t mKeyboardId = 0;
+    uint32_t mDataDevMgrId = 0;
+    uint32_t mBoundDataDevMgr = 0;
+    uint32_t mDataDeviceId = 0;
+    std::map<uint32_t, std::string> mDataOfferMime;
     uint32_t mSurfaceId = 0;
     uint32_t mXdgSurfaceId = 0;
     uint32_t mXdgToplevelId = 0;

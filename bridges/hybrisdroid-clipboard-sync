@@ -7,7 +7,9 @@ directly onto Sailfish Lipstick's Wayland clipboard using
 wl_data_device_manager v1 (bridges/hybrisdroid-clipboard).
 """
 import base64
+import os
 import subprocess
+import threading
 import time
 
 LXC_UID1000 = [
@@ -16,6 +18,11 @@ LXC_UID1000 = [
 ]
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 WL_CLIP = "/home/.hybrisdroid/bin/hybrisdroid-clipboard"
+CLIP_IN_PATH = "/home/.hybrisdroid/data/local/tmp/hybrisdroid_clip_in"
+
+_echo_lock = threading.Lock()
+_last_from_sailfish = ""
+_last_from_android = ""
 
 
 def is_clipboard_ready() -> bool:
@@ -53,9 +60,46 @@ def get_art_env() -> list[str]:
     return env_args
 
 
+def _sailfish_to_android_loop(stop_event: threading.Event) -> None:
+    """Watch CLIP_IN_PATH written by hybrisdroid-composer's wl_data_device.selection."""
+    global _last_from_sailfish
+    last_mtime = 0.0
+    while not stop_event.is_set():
+        try:
+            st = os.stat(CLIP_IN_PATH)
+            if st.st_mtime > last_mtime:
+                last_mtime = st.st_mtime
+                with open(CLIP_IN_PATH, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+                if text:
+                    with _echo_lock:
+                        if text == _last_from_android:
+                            continue
+                        _last_from_sailfish = text
+                    if is_clipboard_ready():
+                        env_args = get_art_env()
+                        if env_args:
+                            subprocess.run(
+                                LXC_UID1000 + ["/system/bin/env"] + env_args + [
+                                    "/system/bin/app_process64", "/system/bin",
+                                    "HybrisDroidClipboard", "set", text,
+                                ],
+                                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                            )
+                            print(f"hybrisdroid-clipboard-sync: synced {len(text)} chars -> Android", flush=True)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+        stop_event.wait(0.5)
+
+
 def main() -> int:
+    global _last_from_android
     wl_proc: subprocess.Popen | None = None
-    print("hybrisdroid-clipboard-sync: started (persistent watch mode)", flush=True)
+    stop_event = threading.Event()
+    threading.Thread(target=_sailfish_to_android_loop, args=(stop_event,), daemon=True).start()
+    print("hybrisdroid-clipboard-sync: started (bidirectional watch mode)", flush=True)
     try:
         while True:
             watch_proc: subprocess.Popen | None = None
@@ -86,6 +130,10 @@ def main() -> int:
                         continue
                     if not cur:
                         continue
+                    with _echo_lock:
+                        if cur == _last_from_sailfish:
+                            continue
+                        _last_from_android = cur
                     if wl_proc and wl_proc.poll() is None:
                         wl_proc.terminate()
                     wl_proc = subprocess.Popen(
@@ -102,6 +150,7 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        stop_event.set()
         if wl_proc and wl_proc.poll() is None:
             wl_proc.terminate()
     return 0
