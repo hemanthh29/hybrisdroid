@@ -672,8 +672,12 @@ class HybrisDroidComposerHal final : public ComposerHal {
                     std::string app_id = sp == std::string::npos ? rest : rest.substr(0, sp);
                     std::string title = sp == std::string::npos ? app_id : rest.substr(sp + 1);
                     if (!app_id.empty()) {
-                        mWl.raiseWindow(app_id, title);
-                        // Force SurfaceFlinger to immediately attach a buffer to the new
+                        // Reuse existing wl_surface instead of destroying & recreating it
+                        // (prevents losing the card's snapshot and stops surface churn).
+                        if (!mWl.activateExistingWindow(app_id)) {
+                            mWl.raiseWindow(app_id, title);
+                        }
+                        // Force SurfaceFlinger to immediately attach a buffer to the
                         // wl_surface even if the Android app is idle (Wayland won't map a
                         // bufferless surface).
                         std::lock_guard<std::mutex> lock(mCallbackMutex);

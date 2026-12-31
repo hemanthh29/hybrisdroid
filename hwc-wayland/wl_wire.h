@@ -644,19 +644,24 @@ class Client {
             if (op == 0 /* qt_extended_surface.onscreen_visibility */ && plen >= 4) {
                 int32_t vis = 0;
                 memcpy(&vis, p, 4);
+                std::string ext_app;
                 std::string focused_app;
                 uint32_t target_surf = 0;
-                if (vis == 1) {
+                {
                     std::lock_guard<std::mutex> lock(mSendMu);
                     auto it = mExtSurfToApp.find(oid);
                     if (it != mExtSurfToApp.end()) {
-                        auto wit = mWindows.find(it->second);
-                        if (wit != mWindows.end() && wit->second.surface_id != mActiveSurfaceId) {
-                            target_surf = wit->second.surface_id;
-                            focused_app = it->second;
+                        ext_app = it->second;
+                        if (vis == 1) {
+                            auto wit = mWindows.find(it->second);
+                            if (wit != mWindows.end() && wit->second.surface_id != mActiveSurfaceId) {
+                                target_surf = wit->second.surface_id;
+                                focused_app = it->second;
+                            }
                         }
                     }
                 }
+                ALOGI("wl_wire: onscreen_visibility=%d app=%s ext=%u", vis, ext_app.c_str(), oid);
                 if (!focused_app.empty()) {
                     ALOGI("wl_wire: onscreen_visibility=1 requesting switch -> app=%s surf=%u",
                           focused_app.c_str(), target_surf);
@@ -695,7 +700,46 @@ class Client {
         } else if (oid == mBoundSeat && op == 0 /* capabilities */ && plen >= 4) {
             uint32_t caps = 0;
             memcpy(&caps, p, 4);
-            ALOGI("wl_wire: wl_seat.capabilities=0x%x (touch=%d)", caps, (caps & 4) ? 1 : 0);
+            ALOGI("wl_wire: wl_seat.capabilities=0x%x (kbd=%d touch=%d)",
+                  caps, (caps & 2) ? 1 : 0, (caps & 4) ? 1 : 0);
+            if ((caps & 2) && !mKeyboardId) {
+                std::lock_guard<std::mutex> lock(mSendMu);
+                if (!mKeyboardId) {
+                    mKeyboardId = allocIdLocked();
+                    sendMsgLocked(mBoundSeat, 1 /* get_keyboard */, {mKeyboardId});
+                    ALOGI("wl_wire: bound wl_keyboard id=%u", mKeyboardId);
+                }
+            }
+        } else if (oid == mKeyboardId) {
+            if (op == 1 /* enter */ && plen >= 8) {
+                uint32_t kbd_surf = 0;
+                memcpy(&kbd_surf, p + 4, 4);
+                std::string app_id;
+                bool need_switch = false;
+                {
+                    std::lock_guard<std::mutex> lock(mSendMu);
+                    auto it = mSurfToApp.find(kbd_surf);
+                    if (it != mSurfToApp.end()) {
+                        app_id = it->second;
+                        need_switch = (kbd_surf != mActiveSurfaceId);
+                    }
+                }
+                ALOGI("wl_wire: wl_keyboard.enter app=%s surf=%u need_switch=%d",
+                      app_id.c_str(), kbd_surf, need_switch ? 1 : 0);
+                if (need_switch && !app_id.empty() && mOnWindowFocus) {
+                    mOnWindowFocus(app_id);
+                }
+            } else if (op == 2 /* leave */ && plen >= 8) {
+                uint32_t kbd_surf = 0;
+                memcpy(&kbd_surf, p + 4, 4);
+                std::string app_id;
+                {
+                    std::lock_guard<std::mutex> lock(mSendMu);
+                    auto it = mSurfToApp.find(kbd_surf);
+                    if (it != mSurfToApp.end()) app_id = it->second;
+                }
+                ALOGI("wl_wire: wl_keyboard.leave app=%s surf=%u", app_id.c_str(), kbd_surf);
+            }
         } else if (oid == mTouchId && mOnTouch) {
             TouchEvent ev{};
             if (op == 0 /* down */ && plen >= 24) {
@@ -750,7 +794,7 @@ class Client {
         } else if (op == 0 /* wl_buffer.release or wl_callback.done */) {
             if (oid != mRegistryId && oid != mBoundXdg && oid != mXdgSurfaceId &&
                 oid != mXdgToplevelId && !mShellSurfaceIds.count(oid) &&
-                !mExtSurfaceIds.count(oid) && oid != mTouchId && oid != 1) {
+                !mExtSurfaceIds.count(oid) && oid != mTouchId && oid != mKeyboardId && oid != 1) {
                 bool isKnown = false;
                 {
                     std::lock_guard<std::mutex> lock(mBufMu);
@@ -786,6 +830,7 @@ class Client {
     uint32_t mBoundXdg = 0;
     uint32_t mBoundSeat = 0;
     uint32_t mTouchId = 0;
+    uint32_t mKeyboardId = 0;
     uint32_t mSurfaceId = 0;
     uint32_t mXdgSurfaceId = 0;
     uint32_t mXdgToplevelId = 0;
