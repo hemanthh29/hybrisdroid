@@ -124,9 +124,18 @@ class CallChannel(dbus.service.Object):
             f"{IFACE_CALL1}.HardwareStreaming": dbus.Boolean(True),
             f"{IFACE_CALL1}.CallState": self.state,
             f"{IFACE_CALL1}.CallFlags": dbus.UInt32(0),
+            f"{IFACE_CALL1}.CallStateReason": dbus.Struct(
+                (dbus.UInt32(0), REASON_UNKNOWN, dbus.String(""), dbus.String("")),
+                signature="uuss",
+            ),
+            f"{IFACE_CALL1}.CallStateDetails": dbus.Dictionary({}, signature="sv"),
             f"{IFACE_CALL1}.CallMembers": dbus.Dictionary({
                 self.handle: dbus.UInt32(0),
             }, signature="uu"),
+            f"{IFACE_CALL1}.MemberIdentifiers": dbus.Dictionary({
+                self.handle: dbus.String(self.contact_id),
+            }, signature="us"),
+            f"{IFACE_CALL1}.Contents": dbus.Array([], signature="o"),
         }, signature="sv")
 
     def _set_state(self, new_state: dbus.UInt32, reason_code: dbus.UInt32 = REASON_UNKNOWN,
@@ -298,6 +307,14 @@ class VoipConnection(dbus.service.Object):
     @dbus.service.method(IFACE_CONN, in_signature="uas", out_signature="au")
     def RequestHandles(self, handle_type, ids):
         return dbus.Array([dbus.UInt32(self._get_or_create_handle(str(i))) for i in ids], signature="u")
+
+    @dbus.service.method(IFACE_CONN, in_signature="uau", out_signature="")
+    def HoldHandles(self, handle_type, handles):
+        pass
+
+    @dbus.service.method(IFACE_CONN, in_signature="uau", out_signature="")
+    def ReleaseHandles(self, handle_type, handles):
+        pass
 
     @dbus.service.method(IFACE_PROPS, in_signature="ss", out_signature="v")
     def Get(self, iface, prop):
