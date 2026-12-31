@@ -302,8 +302,9 @@ Page {
             }
 
             ButtonLayout {
+                rowSpacing: Theme.paddingSmall
                 Button {
-                    text: "Open Android Settings"
+                    text: "Android Settings"
                     enabled: root.running && !root.busy
                     onClicked: {
                         ctl.call("OpenSettings", [])
@@ -322,20 +323,27 @@ Page {
             }
 
             ButtonLayout {
+                rowSpacing: Theme.paddingSmall
                 Button {
-                    text: "Sync Sailfish tones"
+                    text: "Sync tones"
                     enabled: root.running && !root.busy
                     onClicked: runAction("SyncTones", "Syncing Sailfish tones...")
                 }
 
                 Button {
-                    text: "Sync Android apps"
+                    text: "Sync apps"
                     enabled: root.running && !root.busy
                     onClicked: runAction("SyncApps", "Syncing app icons & entries...")
                 }
             }
 
+            Item {
+                width: parent.width
+                height: Theme.paddingSmall
+            }
+
             ButtonLayout {
+                preferredWidth: Theme.buttonWidthLarge
                 Button {
                     text: "Run health check"
                     enabled: !root.busy
@@ -348,6 +356,7 @@ Page {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 topPadding: Theme.paddingMedium
+                bottomPadding: Theme.paddingLarge
                 color: Theme.highlightColor
                 font.pixelSize: Theme.fontSizeSmall
                 text: root.statusNote
