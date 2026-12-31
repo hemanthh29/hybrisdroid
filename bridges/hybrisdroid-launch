@@ -58,7 +58,21 @@ def main() -> int:
     subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-nav", "wakeup"], check=False)
     _sync_orientation_lock()
     subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-wm", "freeze"], check=False)
-    rc = subprocess.call(LXC + ["/system/bin/am", "start", "-n", cmp_name])
+    task_id = ""
+    try:
+        top = subprocess.check_output(
+            LXC + ["/system/bin/dumpsys", "activity", "activities"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        m = re.search(rf"\* Task\{{[^}}]*#(\d+)\s+type=standard\s+A=[^}}]*\b{re.escape(pkg)}\b", top)
+        if m:
+            task_id = m.group(1)
+    except Exception:
+        pass
+    if task_id:
+        rc = subprocess.call(LXC + ["/system/bin/am", "task", "focus", task_id])
+    else:
+        rc = subprocess.call(LXC + ["/system/bin/am", "start", "-n", cmp_name])
     import time
     time.sleep(0.25)
     subprocess.run(["/home/.hybrisdroid/bin/hybrisdroid-wm", "raise", pkg, pkg], check=False)
