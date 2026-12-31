@@ -51,9 +51,9 @@ CALL_STATE_ACCEPTED = dbus.UInt32(4)
 CALL_STATE_ACTIVE = dbus.UInt32(5)
 CALL_STATE_ENDED = dbus.UInt32(6)
 
-# CallStateReason enum
+# CallStateReason enum (Telepathy Call1 spec)
 REASON_UNKNOWN = dbus.UInt32(0)
-REASON_USER_REQUESTED = dbus.UInt32(1)
+REASON_USER_REQUESTED = dbus.UInt32(2)
 
 LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
 NAV_BIN = "/home/.hybrisdroid/bin/hybrisdroid-nav"
@@ -169,7 +169,8 @@ class CallChannel(dbus.service.Object):
     def _set_state(self, new_state: dbus.UInt32, reason_code: dbus.UInt32 = REASON_UNKNOWN,
                    actor: dbus.UInt32 = dbus.UInt32(0), debug_msg: str = "") -> None:
         self.state = new_state
-        reason = dbus.Struct((actor, reason_code, dbus.String(""), dbus.String(debug_msg)),
+        dbus_reason = "org.freedesktop.Telepathy.Error.Terminated" if reason_code == REASON_USER_REQUESTED else ""
+        reason = dbus.Struct((actor, reason_code, dbus.String(dbus_reason), dbus.String(debug_msg)),
                              signature="uuss")
         self.CallStateChanged(
             self.state, dbus.UInt32(0), reason,
