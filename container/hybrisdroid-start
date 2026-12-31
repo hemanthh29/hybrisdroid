@@ -228,6 +228,26 @@ for adpid in $(pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-audio-daemon" 2>/dev
     fi
 done
 
+# Start AppSupport-style Camera2 proxy bridge (zero /dev/video* exposure in container;
+# Sailfish host vendor.camera-provider-2-4 stays running permanently).
+if [ -x "/home/.hybrisdroid/bin/hybrisdroid-camera-host" ] && \
+   [ -x "/proc/$PID/root/data/local/tmp/hybrisdroid-camera-proxy" ]; then
+    for chpid in $(pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-camera-host" 2>/dev/null || true); do
+        if ! tr '\0' ' ' < "/proc/$chpid/cmdline" 2>/dev/null | grep -q "/proc/$PID/root/"; then
+            kill -9 "$chpid" 2>/dev/null || true
+        fi
+    done
+    if ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-camera-host /proc/$PID/root/" >/dev/null 2>&1; then
+        (umask 077; setsid /home/.hybrisdroid/bin/hybrisdroid-camera-host "/proc/$PID/root/dev/socket/hybrisdroid_camera_proxy" </dev/null >/run/hybrisdroid/hybrisdroid-camera-host.log 2>&1 &)
+        sleep 0.4
+    fi
+    if ! lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/pidof hybrisdroid-camera-proxy >/dev/null 2>&1; then
+        (umask 077; setsid lxc-attach -P "$LXC_BASE" -n hybrisdroid -u 1000 -g 1000 -- /data/local/tmp/hybrisdroid-camera-proxy /dev/socket/hybrisdroid_camera_proxy </dev/null >/run/hybrisdroid/hybrisdroid-camera-proxy.log 2>&1 &)
+        sleep 0.5
+        lxc-attach -P "$LXC_BASE" -n hybrisdroid -- /system/bin/setprop ctl.restart hybrisdroid_cameraserver >/dev/null 2>&1 || true
+    fi
+fi
+
 # Start lightweight host bridges cleanly (idempotent) with private log files
 mkdir -p /run/hybrisdroid
 chmod 755 /run/hybrisdroid
