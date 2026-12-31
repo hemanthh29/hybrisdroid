@@ -101,6 +101,34 @@ case "$CMD" in
         exit 0
         ;;
     enable)
+        # Prefer the AppSupport-style ICameraProvider proxy bridge when installed:
+        # zero host provider stops, zero /dev/video* exposure in container.
+        if [ -x /home/.hybrisdroid/bin/hybrisdroid-camera-host ] && \
+           $LXC /system/bin/test -x /data/local/tmp/hybrisdroid-camera-proxy 2>/dev/null; then
+            cpid="$(container_pid)"
+            [ "$cpid" -gt 0 ] || { echo "hybrisdroid-camera: container not running" >&2; exit 1; }
+            echo "hybrisdroid-camera: proxy mode enabled (host provider stays running, zero /dev/video* exposure)"
+            mkdir -p /run/hybrisdroid
+            echo "proxy" > /run/hybrisdroid/camera_mode
+            pkill -f "hybrisdroid-camera _watchdog" 2>/dev/null || true
+            $LXC /system/bin/killall -9 provider@2.4-service_64 android.hardware.camera.provider@2.4-service_64 2>/dev/null || true
+            remove_camera_nodes
+            if ! pgrep -f "/vendor/bin/hw/android.hardware.camera.provider@2.4-service_64" >/dev/null 2>&1; then
+                /system/bin/setprop ctl.start "$HOST_SVC"
+                sleep 2.0
+            fi
+            if ! pgrep -f "/home/.hybrisdroid/bin/hybrisdroid-camera-host" >/dev/null 2>&1; then
+                setsid /home/.hybrisdroid/bin/hybrisdroid-camera-host "/proc/$cpid/root/dev/socket/hybrisdroid_camera_proxy" </dev/null >/run/hybrisdroid/hybrisdroid-camera-host.log 2>&1 &
+                sleep 0.4
+            fi
+            if ! $LXC /system/bin/pidof hybrisdroid-camera-proxy >/dev/null 2>&1; then
+                $LXC /system/bin/setprop ctl.stop hybrisdroid_cameraserver 2>/dev/null || true
+                setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -u 1000 -g 1000 -- /data/local/tmp/hybrisdroid-camera-proxy /dev/socket/hybrisdroid_camera_proxy </dev/null >/run/hybrisdroid/hybrisdroid-camera-proxy.log 2>&1 &
+                sleep 0.6
+                $LXC /system/bin/setprop ctl.start hybrisdroid_cameraserver 2>/dev/null || true
+            fi
+            exit 0
+        fi
         if active_jolla_camera; then
             echo "hybrisdroid-camera: Sailfish Camera is ACTIVE — close it first!" >&2
             exit 1
