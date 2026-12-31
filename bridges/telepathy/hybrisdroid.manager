@@ -1,0 +1,7 @@
+[ConnectionManager]
+BusName=org.freedesktop.Telepathy.ConnectionManager.hybrisdroid
+ObjectPath=/org/freedesktop/Telepathy/ConnectionManager/hybrisdroid
+
+[Protocol voip]
+param-account=s required
+default-account=hybrisdroid

@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""HybrisDroid Telepathy ConnectionManager for Sailfish OS voicecall-ui (CallKit).
+
+SPDX-License-Identifier: BSD-3-Clause
+
+Exposes any Android VoIP call (standard Notification.CATEGORY_CALL / CallStyle,
+no app whitelists) as a standard Telepathy Call1 channel so Sailfish OS's native
+voicecall-ui handles lockscreen answer/decline/hangup, proximity screen-off, and
+call-state audio policy alongside native GSM calls.
+
+Session D-Bus names:
+  - org.freedesktop.Telepathy.ConnectionManager.hybrisdroid
+  - org.hybrisdroid.VoipBridge   (local control API used by hybrisdroid-notif)
+"""
+import signal
+import subprocess
+import sys
+
+import dbus
+import dbus.mainloop.glib
+import dbus.service
+from gi.repository import GLib
+
+CM_BUS = "org.freedesktop.Telepathy.ConnectionManager.hybrisdroid"
+CM_PATH = "/org/freedesktop/Telepathy/ConnectionManager/hybrisdroid"
+BRIDGE_BUS = "org.hybrisdroid.VoipBridge"
+BRIDGE_PATH = "/org/hybrisdroid/VoipBridge"
+
+IFACE_CM = "org.freedesktop.Telepathy.ConnectionManager"
+IFACE_CONN = "org.freedesktop.Telepathy.Connection"
+IFACE_REQUESTS = "org.freedesktop.Telepathy.Connection.Interface.Requests"
+IFACE_CHANNEL = "org.freedesktop.Telepathy.Channel"
+IFACE_CALL1 = "org.freedesktop.Telepathy.Channel.Type.Call1"
+IFACE_PROPS = "org.freedesktop.DBus.Properties"
+
+CONN_STATUS_CONNECTED = dbus.UInt32(0)
+CONN_STATUS_CONNECTING = dbus.UInt32(1)
+CONN_STATUS_DISCONNECTED = dbus.UInt32(2)
+
+HANDLE_TYPE_NONE = dbus.UInt32(0)
+HANDLE_TYPE_CONTACT = dbus.UInt32(1)
+
+# Telepathy Call1 CallState enum
+CALL_STATE_UNKNOWN = dbus.UInt32(0)
+CALL_STATE_PENDING_INITIATOR = dbus.UInt32(1)
+CALL_STATE_INITIALISING = dbus.UInt32(2)
+CALL_STATE_INITIALISED = dbus.UInt32(3)
+CALL_STATE_ACCEPTED = dbus.UInt32(4)
+CALL_STATE_ACTIVE = dbus.UInt32(5)
+CALL_STATE_ENDED = dbus.UInt32(6)
+
+# CallStateReason enum
+REASON_UNKNOWN = dbus.UInt32(0)
+REASON_USER_REQUESTED = dbus.UInt32(1)
+
+LXC = ["lxc-attach", "-P", "/home/.hybrisdroid/lxc", "-n", "hybrisdroid", "--"]
+NAV_BIN = "/home/.hybrisdroid/bin/hybrisdroid-nav"
+WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
+
+
+def _dispatch_android_action(pkg: str, android_id: str, action: str) -> None:
+    """Invoke accept/hangup on the Android call notification (never logs PII)."""
+    if not android_id:
+        return
+    if action == "accept":
+        subprocess.Popen([NAV_BIN, "wakeup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(
+            LXC + [
+                "/system/bin/am", "broadcast",
+                "-a", "org.hybrisdroid.home.ACTION_NOTIF",
+                "-p", "org.hybrisdroid.home",
+                "--es", "id", android_id,
+                "--es", "action", "accept",
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    elif action == "hangup":
+        subprocess.Popen(
+            LXC + [
+                "/system/bin/am", "broadcast",
+                "-a", "org.hybrisdroid.home.ACTION_NOTIF",
+                "-p", "org.hybrisdroid.home",
+                "--es", "id", android_id,
+                "--es", "action", "decline",
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+
+class CallChannel(dbus.service.Object):
+    """Telepathy Call1 channel matching Sailfish voicecall's HandlerChannelFilter."""
+
+    def __init__(self, conn: "VoipConnection", path: str, handle: int,
+                 contact_id: str, pkg: str, app_label: str,
+                 android_id: str, is_video: bool):
+        super().__init__(conn.bus, path)
+        self.conn = conn
+        self.path = dbus.ObjectPath(path)
+        self.handle = dbus.UInt32(handle)
+        self.contact_id = contact_id
+        self.pkg = pkg
+        self.app_label = app_label
+        self.android_id = android_id
+        self.is_video = bool(is_video)
+        self.state = CALL_STATE_INITIALISED
+        self.closed = False
+
+    def immutable_props(self) -> dbus.Dictionary:
+        return dbus.Dictionary({
+            f"{IFACE_CHANNEL}.ChannelType": dbus.String(IFACE_CALL1),
+            f"{IFACE_CHANNEL}.Interfaces": dbus.Array([], signature="s"),
+            f"{IFACE_CHANNEL}.TargetHandleType": HANDLE_TYPE_CONTACT,
+            f"{IFACE_CHANNEL}.TargetHandle": self.handle,
+            f"{IFACE_CHANNEL}.TargetID": dbus.String(self.contact_id),
+            f"{IFACE_CHANNEL}.Requested": dbus.Boolean(False),
+            f"{IFACE_CHANNEL}.InitiatorHandle": self.handle,
+            f"{IFACE_CHANNEL}.InitiatorID": dbus.String(self.contact_id),
+            f"{IFACE_CALL1}.InitialAudio": dbus.Boolean(True),
+            f"{IFACE_CALL1}.InitialVideo": dbus.Boolean(self.is_video),
+            f"{IFACE_CALL1}.InitialAudioName": dbus.String("audio"),
+            f"{IFACE_CALL1}.InitialVideoName": dbus.String("video" if self.is_video else ""),
+            f"{IFACE_CALL1}.MutableContents": dbus.Boolean(False),
+            f"{IFACE_CALL1}.HardwareStreaming": dbus.Boolean(True),
+            f"{IFACE_CALL1}.CallState": self.state,
+            f"{IFACE_CALL1}.CallFlags": dbus.UInt32(0),
+            f"{IFACE_CALL1}.CallMembers": dbus.Dictionary({
+                self.handle: dbus.UInt32(0),
+            }, signature="uu"),
+        }, signature="sv")
+
+    def _set_state(self, new_state: dbus.UInt32, reason_code: dbus.UInt32 = REASON_UNKNOWN,
+                   actor: dbus.UInt32 = dbus.UInt32(0), debug_msg: str = "") -> None:
+        self.state = new_state
+        reason = dbus.Struct((actor, reason_code, dbus.String(""), dbus.String(debug_msg)),
+                             signature="uuss")
+        self.CallStateChanged(
+            self.state, dbus.UInt32(0), reason,
+            dbus.Dictionary({}, signature="sv"),
+        )
+
+    @dbus.service.signal(IFACE_CALL1, signature="uu(uuss)a{sv}")
+    def CallStateChanged(self, state, flags, reason, details):
+        pass
+
+    @dbus.service.signal(IFACE_CHANNEL, signature="")
+    def Closed(self):
+        pass
+
+    @dbus.service.method(IFACE_PROPS, in_signature="ss", out_signature="v")
+    def Get(self, iface, prop):
+        props = self.GetAll(iface)
+        if prop in props:
+            return props[prop]
+        raise dbus.exceptions.DBusException(
+            f"Unknown property {iface}.{prop}",
+            name="org.freedesktop.DBus.Error.UnknownProperty",
+        )
+
+    @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, iface):
+        all_p = self.immutable_props()
+        prefix = iface + "."
+        return dbus.Dictionary(
+            {k[len(prefix):]: v for k, v in all_p.items() if k.startswith(prefix)},
+            signature="sv",
+        )
+
+    @dbus.service.method(IFACE_CHANNEL, in_signature="", out_signature="s")
+    def GetChannelType(self):
+        return IFACE_CALL1
+
+    @dbus.service.method(IFACE_CHANNEL, in_signature="", out_signature="uu")
+    def GetHandle(self):
+        return (HANDLE_TYPE_CONTACT, self.handle)
+
+    @dbus.service.method(IFACE_CHANNEL, in_signature="", out_signature="as")
+    def GetInterfaces(self):
+        return dbus.Array([], signature="s")
+
+    @dbus.service.method(IFACE_CALL1, in_signature="", out_signature="")
+    def SetRinging(self):
+        print(f"hybrisdroid-telepathy-cm: call ringing pkg={self.pkg} video={self.is_video}", flush=True)
+
+    @dbus.service.method(IFACE_CALL1, in_signature="", out_signature="")
+    def SetQueued(self):
+        pass
+
+    @dbus.service.method(IFACE_CALL1, in_signature="", out_signature="")
+    def Accept(self):
+        print(f"hybrisdroid-telepathy-cm: call ACCEPTED pkg={self.pkg} video={self.is_video}", flush=True)
+        self._set_state(CALL_STATE_ACCEPTED, REASON_USER_REQUESTED, self.conn.self_handle, "accepted")
+        self._set_state(CALL_STATE_ACTIVE, REASON_USER_REQUESTED, self.conn.self_handle, "active")
+        _dispatch_android_action(self.pkg, self.android_id, "accept")
+
+    @dbus.service.method(IFACE_CALL1, in_signature="uss", out_signature="")
+    def Hangup(self, reason_code, detailed_reason, message):
+        print(f"hybrisdroid-telepathy-cm: call HANGUP pkg={self.pkg} reason={reason_code}", flush=True)
+        _dispatch_android_action(self.pkg, self.android_id, "hangup")
+        self.close_internal(REASON_USER_REQUESTED, self.conn.self_handle, "hangup")
+
+    @dbus.service.method(IFACE_CHANNEL, in_signature="", out_signature="")
+    def Close(self):
+        self.close_internal(REASON_USER_REQUESTED, self.conn.self_handle, "closed")
+
+    def close_internal(self, reason_code: dbus.UInt32 = REASON_UNKNOWN,
+                       actor: dbus.UInt32 = dbus.UInt32(0), debug_msg: str = "") -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self._set_state(CALL_STATE_ENDED, reason_code, actor, debug_msg)
+        self.Closed()
+        self.conn.on_channel_closed(self)
+        self.remove_from_connection()
+
+
+class VoipConnection(dbus.service.Object):
+    """Telepathy Connection exposing Requests + Call1 incoming channels."""
+
+    def __init__(self, bus: dbus.Bus, bus_name_str: str, path: str):
+        self.bus = bus
+        self.bus_name_obj = dbus.service.BusName(bus_name_str, bus=bus)
+        self.path = path
+        super().__init__(self.bus_name_obj, path)
+        self.status = CONN_STATUS_CONNECTED
+        self.self_handle = dbus.UInt32(1)
+        self._next_handle = 2
+        self._next_chan = 1
+        self.handles: dict[int, str] = {1: "hybrisdroid-self"}
+        self.rev_handles: dict[str, int] = {"hybrisdroid-self": 1}
+        self.channels: dict[str, CallChannel] = {}
+
+    def _get_or_create_handle(self, identifier: str) -> int:
+        if identifier in self.rev_handles:
+            return self.rev_handles[identifier]
+        h = self._next_handle
+        self._next_handle += 1
+        self.handles[h] = identifier
+        self.rev_handles[identifier] = h
+        return h
+
+    @dbus.service.signal(IFACE_CONN, signature="uu")
+    def StatusChanged(self, status, reason):
+        pass
+
+    @dbus.service.signal(IFACE_REQUESTS, signature="a(oa{sv})")
+    def NewChannels(self, channels):
+        pass
+
+    @dbus.service.signal(IFACE_REQUESTS, signature="o")
+    def ChannelClosed(self, path):
+        pass
+
+    @dbus.service.method(IFACE_CONN, in_signature="", out_signature="")
+    def Connect(self):
+        self.status = CONN_STATUS_CONNECTED
+        self.StatusChanged(self.status, dbus.UInt32(1))
+
+    @dbus.service.method(IFACE_CONN, in_signature="", out_signature="")
+    def Disconnect(self):
+        for ch in list(self.channels.values()):
+            ch.close_internal(REASON_USER_REQUESTED, self.self_handle, "disconnect")
+        self.status = CONN_STATUS_DISCONNECTED
+        self.StatusChanged(self.status, dbus.UInt32(1))
+
+    @dbus.service.method(IFACE_CONN, in_signature="", out_signature="as")
+    def GetInterfaces(self):
+        return dbus.Array([IFACE_REQUESTS], signature="s")
+
+    @dbus.service.method(IFACE_CONN, in_signature="", out_signature="u")
+    def GetStatus(self):
+        return self.status
+
+    @dbus.service.method(IFACE_CONN, in_signature="", out_signature="u")
+    def GetSelfHandle(self):
+        return self.self_handle
+
+    @dbus.service.method(IFACE_CONN, in_signature="uau", out_signature="as")
+    def InspectHandles(self, handle_type, handles):
+        return dbus.Array([self.handles.get(int(h), "") for h in handles], signature="s")
+
+    @dbus.service.method(IFACE_CONN, in_signature="uas", out_signature="au")
+    def RequestHandles(self, handle_type, ids):
+        return dbus.Array([dbus.UInt32(self._get_or_create_handle(str(i))) for i in ids], signature="u")
+
+    @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, iface):
+        if iface == IFACE_REQUESTS:
+            ch_list = dbus.Array(
+                [(ch.path, ch.immutable_props()) for ch in self.channels.values()],
+                signature="(oa{sv})",
+            )
+            return dbus.Dictionary({
+                "Channels": ch_list,
+                "RequestableChannelClasses": dbus.Array([], signature="(a{sv}as)"),
+            }, signature="sv")
+        if iface == IFACE_CONN:
+            return dbus.Dictionary({
+                "Interfaces": self.GetInterfaces(),
+                "SelfHandle": self.self_handle,
+                "SelfID": dbus.String("hybrisdroid-self"),
+                "Status": self.status,
+            }, signature="sv")
+        return dbus.Dictionary({}, signature="sv")
+
+    def open_incoming_call(self, pkg: str, app_label: str, caller: str,
+                           android_id: str, is_video: bool) -> str:
+        if android_id in self.channels:
+            return str(self.channels[android_id].path)
+        contact_id = f"{caller} ({app_label})" if caller and app_label else (caller or app_label or pkg)
+        handle = self._get_or_create_handle(contact_id)
+        chan_path = f"{self.path}/CallChannel{self._next_chan}"
+        self._next_chan += 1
+        ch = CallChannel(self, chan_path, handle, contact_id, pkg, app_label, android_id, is_video)
+        self.channels[android_id] = ch
+        self.NewChannels(dbus.Array([(ch.path, ch.immutable_props())], signature="(oa{sv})"))
+        print(f"hybrisdroid-telepathy-cm: incoming Call1 pkg={pkg} video={is_video} path={chan_path}", flush=True)
+        return chan_path
+
+    def end_call(self, android_id: str) -> bool:
+        ch = self.channels.get(android_id)
+        if not ch:
+            return False
+        ch.close_internal(REASON_USER_REQUESTED, dbus.UInt32(0), "ended")
+        return True
+
+    def on_channel_closed(self, ch: CallChannel) -> None:
+        self.channels.pop(ch.android_id, None)
+        self.ChannelClosed(ch.path)
+
+
+class HybrisDroidCM(dbus.service.Object):
+    """Telepathy ConnectionManager singleton."""
+
+    def __init__(self, bus: dbus.Bus):
+        self.bus = bus
+        self.bus_name = dbus.service.BusName(CM_BUS, bus=bus)
+        super().__init__(self.bus_name, CM_PATH)
+        self.conn: VoipConnection | None = None
+        self.ensure_default_connection()
+
+    def ensure_default_connection(self) -> VoipConnection:
+        if self.conn is None:
+            c_bus = "org.freedesktop.Telepathy.Connection.hybrisdroid.voip.default"
+            c_path = "/org/freedesktop/Telepathy/Connection/hybrisdroid/voip/default"
+            self.conn = VoipConnection(self.bus, c_bus, c_path)
+            self.NewConnection(c_bus, dbus.ObjectPath(c_path), "voip")
+            print("hybrisdroid-telepathy-cm: connection ready (protocol=voip)", flush=True)
+        return self.conn
+
+    @dbus.service.signal(IFACE_CM, signature="sos")
+    def NewConnection(self, bus_name, obj_path, protocol):
+        pass
+
+    @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, iface):
+        if iface == IFACE_CM:
+            return dbus.Dictionary({
+                "Interfaces": dbus.Array([], signature="s"),
+                "Protocols": dbus.Dictionary({
+                    "voip": dbus.Dictionary({
+                        "Parameters": self.GetParameters("voip"),
+                        "Interfaces": dbus.Array([], signature="s"),
+                        "ConnectionInterfaces": dbus.Array([IFACE_REQUESTS], signature="s"),
+                        "RequestableChannelClasses": dbus.Array([], signature="(a{sv}as)"),
+                        "VCardField": dbus.String(""),
+                        "EnglishName": dbus.String("HybrisDroid VoIP"),
+                        "Icon": dbus.String("icon-m-calling"),
+                    }, signature="sv"),
+                }, signature="sa{sv}"),
+            }, signature="sv")
+        return dbus.Dictionary({}, signature="sv")
+
+    @dbus.service.method(IFACE_CM, in_signature="", out_signature="as")
+    def ListProtocols(self):
+        return dbus.Array(["voip"], signature="s")
+
+    @dbus.service.method(IFACE_CM, in_signature="s", out_signature="a(susv)")
+    def GetParameters(self, protocol):
+        return dbus.Array([
+            dbus.Struct((dbus.String("account"), dbus.UInt32(1), dbus.String("s"), dbus.String("hybrisdroid")),
+                        signature="susv")
+        ], signature="(susv)")
+
+    @dbus.service.method(IFACE_CM, in_signature="sa{sv}", out_signature="so")
+    def RequestConnection(self, protocol, parameters):
+        c = self.ensure_default_connection()
+        return (
+            "org.freedesktop.Telepathy.Connection.hybrisdroid.voip.default",
+            dbus.ObjectPath(c.path),
+        )
+
+
+class VoipBridgeService(dbus.service.Object):
+    """Local D-Bus API called by hybrisdroid-notif on standard Android call events."""
+
+    def __init__(self, bus: dbus.Bus, cm: HybrisDroidCM):
+        self.bus_name = dbus.service.BusName(BRIDGE_BUS, bus=bus)
+        super().__init__(self.bus_name, BRIDGE_PATH)
+        self.cm = cm
+
+    @dbus.service.method(BRIDGE_BUS, in_signature="ssssb", out_signature="s")
+    def IncomingCall(self, pkg, app_label, caller, android_id, is_video):
+        c = self.cm.ensure_default_connection()
+        return c.open_incoming_call(str(pkg), str(app_label), str(caller), str(android_id), bool(is_video))
+
+    @dbus.service.method(BRIDGE_BUS, in_signature="s", out_signature="b")
+    def CallEnded(self, android_id):
+        if self.cm.conn is None:
+            return False
+        return self.cm.conn.end_call(str(android_id))
+
+    @dbus.service.method(BRIDGE_BUS, in_signature="", out_signature="s")
+    def Status(self):
+        n = len(self.cm.conn.channels) if self.cm.conn else 0
+        return f"ready active_calls={n}"
+
+
+def main() -> int:
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    cm = HybrisDroidCM(bus)
+    _bridge = VoipBridgeService(bus, cm)
+    loop = GLib.MainLoop()
+
+    def _stop(_sig, _frame):
+        if cm.conn:
+            try:
+                cm.conn.Disconnect()
+            except Exception:
+                pass
+        loop.quit()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    print("hybrisdroid-telepathy-cm: started", flush=True)
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
