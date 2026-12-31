@@ -191,7 +191,7 @@ void callback_client_loop(std::string cb_sock_path) {
                     msgs[i].msg.shutter.timestamp = r.u64();
                 }
             }
-            if (r.ok()) cb->notify(msgs);
+            if (r.ok()) (void)cb->notify(msgs).isOk();
         } else if (h.op == hdcam::CB_CAPTURE_RESULT) {
             uint32_t count = r.u32();
             size_t fd_idx = 0;
@@ -227,7 +227,7 @@ void callback_client_loop(std::string cb_sock_path) {
                 res.inputBuffer.bufferId = r.u64();
                 res.inputBuffer.status = static_cast<BufferStatus>(r.u32());
             }
-            if (r.ok()) cb->processCaptureResult(results);
+            if (r.ok()) (void)cb->processCaptureResult(results).isOk();
             for (native_handle_t* nh : alloc_handles) native_handle_delete(nh);
         }
         close_fds(fds);

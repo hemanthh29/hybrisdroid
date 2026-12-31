@@ -88,6 +88,11 @@ CAMERA_PKG = "org.lineageos.aperture"
 
 
 def _camera_handoff(enable: bool) -> None:
+    # When the AppSupport-style Camera2 proxy bridge is installed, host
+    # vendor.camera-provider-2-4 stays running permanently — no stop/start
+    # handoff or app-specific package hook is needed.
+    if os.path.exists("/home/.hybrisdroid/bin/hybrisdroid-camera-host"):
+        return
     cmd = "enable" if enable else "disable"
     print(f"hybrisdroid-watcher: auto camera handoff -> {cmd}", flush=True)
     subprocess.Popen(
