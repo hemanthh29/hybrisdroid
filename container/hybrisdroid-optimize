@@ -53,6 +53,9 @@ for pkg in "${DISABLED_PACKAGES[@]}"; do
     fi
 done
 
+# Disable lineageparts BootReceiver (prevents BOOT_COMPLETED ANR while keeping SoundSettings usable)
+$LXC /system/bin/pm disable org.lineageos.lineageparts/.BootReceiver >/dev/null 2>&1 || true
+
 $LXC /system/bin/wm density "$DENSITY" >/dev/null 2>&1 || true
 $LXC /system/bin/locksettings set-disabled true >/dev/null 2>&1 || true
 $LXC /system/bin/wm dismiss-keyguard >/dev/null 2>&1 || true
