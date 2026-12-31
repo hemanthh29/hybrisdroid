@@ -52,3 +52,36 @@ MGR11_GEN="$SOONG/system/libhidl/transport/manager/1.1/android.hidl.manager@1.1_
 
 chmod 755 "$DIR/hybrisdroid-camera-host"
 ls -lh "$DIR/hybrisdroid-camera-host"
+
+"$CLANG" --target=aarch64-linux-android34 \
+  -std=c++17 -O2 -Wno-deprecated-declarations -Wno-unused-parameter \
+  -fno-rtti -fno-exceptions -nostdinc++ -nostdlib -nostdlib++ \
+  -I"$CAM_PROV_GEN" -I"$CAM_DEV32_GEN" -I"$CAM_DEV10_GEN" -I"$CAM_CMN10_GEN" \
+  -I"$GFX_CMN10_GEN" -I"$BASE_GEN" -I"$MGR_GEN" -I"$MGR11_GEN" \
+  -I"$HADK/system/libfmq/base" \
+  -I"$HADK/system/libhidl/base/include" \
+  -I"$HADK/system/libhidl/transport/include" \
+  -I"$HADK/system/libhwbinder/include" \
+  -I"$HADK/system/core/libutils/include" \
+  -I"$HADK/system/core/libsystem/include" \
+  -I"$HADK/system/core/libcutils/include" \
+  -I"$HADK/system/logging/liblog/include" \
+  -I"$HADK/system/libbase/include" \
+  -I"$HADK/external/libcxx/include" \
+  -I"$HADK/external/libcxxabi/include" \
+  -I"$HADK/bionic/libc/include" \
+  -I"$HADK/bionic/libc/kernel/uapi" \
+  -I"$HADK/bionic/libc/kernel/uapi/asm-arm64" \
+  -I"$HADK/bionic/libc/kernel/android/scsi" \
+  -I"$HADK/bionic/libc/kernel/android/uapi" \
+  "$DIR/hybrisdroid_camera_proxy.cpp" \
+  -o "$DIR/hybrisdroid-camera-proxy" \
+  "$CRT_OBJ" -L"$SYSROOT" -L"$SYSROOT/bootstrap" \
+  "$SYSROOT/android.hardware.camera.provider@2.4.so" \
+  "$SYSROOT/android.hardware.camera.device@3.2.so" \
+  "$SYSROOT/android.hardware.camera.common@1.0.so" \
+  -lhidlbase -lutils -lcutils -llog -lbase -lc++ -lc -lm -ldl "$RT_LIB" "$CRT_END" \
+  -Wl,-dynamic-linker=/system/bin/linker64 -Wl,-rpath-link="$SYSROOT"
+
+chmod 755 "$DIR/hybrisdroid-camera-proxy"
+ls -lh "$DIR/hybrisdroid-camera-proxy"
