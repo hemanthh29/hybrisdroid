@@ -208,12 +208,25 @@ static void handle_playback_conn(int conn) {
         }
         pa_threaded_mainloop_wait(g_ml);
     }
+    /* Detect sailfish xpolicy routing us onto sink.deep_buffer (109 ms+ sink,
+     * 129 ms+ buffer = 238 ms total) instead of sink.primary_output (~30 ms). */
+    const char *actual_sink = pa_stream_get_device_name(s);
+    if (actual_sink && strstr(actual_sink, "deep_buffer") != NULL && g_playback_sink[0]) {
+        uint32_t idx = pa_stream_get_index(s);
+        pa_operation *mop = pa_context_move_sink_input_by_name(
+            g_ctx, idx, g_playback_sink, NULL, NULL);
+        if (mop) pa_operation_unref(mop);
+        fprintf(stderr, "hybrisdroid-audio-daemon: moved stream #%u from %s -> %s\n",
+                idx, actual_sink, g_playback_sink);
+    }
     pa_threaded_mainloop_unlock(g_ml);
-    fprintf(stderr, "hybrisdroid-audio-daemon: playback stream ready (tlength=%uB)\n", attr.tlength);
+    fprintf(stderr, "hybrisdroid-audio-daemon: playback stream ready (sink=%s, tlength=%uB)\n",
+            actual_sink ? actual_sink : "<unknown>", attr.tlength);
 
     uint8_t buf[4096];
     uint32_t last_sent_lat = 0;
     int chunks = 0;
+    int last_move_chunk = -100;
 
     while (g_running) {
         ssize_t n = recv(conn, buf, sizeof(buf), 0);
@@ -242,8 +255,21 @@ static void handle_playback_conn(int conn) {
             }
             off += chunk;
         }
-        /* Report real measured latency (ms) back to the HAL periodically */
+        /* Report real measured latency (ms) back to the HAL periodically,
+         * and guard against xpolicy re-routing the stream to sink.deep_buffer. */
         if (n > 0 && (++chunks % 8 == 0)) {
+            if (g_playback_sink[0] && (chunks - last_move_chunk >= 64)) {
+                const char *cur_sink = pa_stream_get_device_name(s);
+                if (cur_sink && strstr(cur_sink, "deep_buffer") != NULL) {
+                    uint32_t idx = pa_stream_get_index(s);
+                    pa_operation *mop = pa_context_move_sink_input_by_name(
+                        g_ctx, idx, g_playback_sink, NULL, NULL);
+                    if (mop) pa_operation_unref(mop);
+                    last_move_chunk = chunks;
+                    fprintf(stderr, "hybrisdroid-audio-daemon: re-moved stream #%u from %s -> %s\n",
+                            idx, cur_sink, g_playback_sink);
+                }
+            }
             pa_usec_t usec = 0;
             int neg = 0;
             if (pa_stream_get_latency(s, &usec, &neg) == 0) {
