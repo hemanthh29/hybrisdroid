@@ -250,8 +250,11 @@ static int adev_open_output_stream(struct audio_hw_device* dev, audio_io_handle_
     pthread_mutex_init(&out->lock, NULL);
     out->out_fd = -1;
     out->measured_latency_ms = 80;
-    out->sample_rate = config && config->sample_rate ? config->sample_rate : DEFAULT_RATE;
-    out->channel_mask = config && config->channel_mask ? config->channel_mask : AUDIO_CHANNEL_OUT_STEREO;
+    /* Always match host hybrisdroid-audio-daemon (48 kHz stereo S16_LE);
+     * AudioFlinger upmixes mono VOIP_RX / resamples 44.1 kHz automatically so
+     * no stream can ever play at 2x speed / +1 octave pitch. */
+    out->sample_rate = DEFAULT_RATE;
+    out->channel_mask = AUDIO_CHANNEL_OUT_STEREO;
     out->format = AUDIO_FORMAT_PCM_16_BIT;
 
     out->stream.common.get_sample_rate = out_get_sample_rate;
