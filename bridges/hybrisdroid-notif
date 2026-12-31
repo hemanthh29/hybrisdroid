@@ -565,6 +565,14 @@ def _handle_post_json(data: dict) -> None:
         # Prefer native Sailfish voicecall-ui (CallKit) via hybrisdroid-telepathy-cm;
         # fall back to the 45s Sailfish call banner if the CM is not running.
         accept_id, decline_id = _extract_call_action_ids(extra_actions)
+        # Ongoing/active call notifications only carry a Hang up button (no Answer);
+        # never re-open voicecall-ui or enable ring_mute during a live call.
+        if not accept_id:
+            print(
+                f"hybrisdroid-notif: ignoring ongoing call update pkg={pkg} (no accept action)",
+                flush=True,
+            )
+            return
         if _voip_bridge_incoming(pkg, app_label, title or app_label, android_id, is_video,
                                  accept_id=accept_id, decline_id=decline_id):
             return
