@@ -181,6 +181,10 @@ static void handle_playback_conn(int conn) {
     pa_proplist *pl = pa_proplist_new();
     pa_proplist_sets(pl, PA_PROP_MEDIA_NAME, "HybrisDroid");
     pa_proplist_sets(pl, PA_PROP_APPLICATION_NAME, "hybrisdroid-audio");
+    /* Pin to Sailfish's low-latency sink.primary_output (~21 ms) from sample 0
+     * instead of sink.deep_buffer (~109 ms) via xpolicy's ipcall/phone role. */
+    pa_proplist_sets(pl, PA_PROP_MEDIA_ROLE, "phone");
+    pa_proplist_sets(pl, "policy.group", "ipcall");
 
     pa_threaded_mainloop_lock(g_ml);
     if (!g_ctx || pa_context_get_state(g_ctx) != PA_CONTEXT_READY) {
@@ -220,57 +224,49 @@ static void handle_playback_conn(int conn) {
         }
         pa_threaded_mainloop_wait(g_ml);
     }
-    /* Detect sailfish xpolicy routing us onto sink.deep_buffer (109 ms+ sink,
-     * 129 ms+ buffer = 238 ms total) instead of sink.primary_output (~30 ms). */
     const char *actual_sink = pa_stream_get_device_name(s);
-    if (actual_sink && strstr(actual_sink, "deep_buffer") != NULL && g_playback_sink[0]) {
-        uint32_t idx = pa_stream_get_index(s);
-        pa_operation *mop = pa_context_move_sink_input_by_name(
-            g_ctx, idx, g_playback_sink, NULL, NULL);
-        if (mop) pa_operation_unref(mop);
-        fprintf(stderr, "hybrisdroid-audio-daemon: moved stream #%u from %s -> %s\n",
-                idx, actual_sink, g_playback_sink);
-    }
     pa_threaded_mainloop_unlock(g_ml);
     fprintf(stderr, "hybrisdroid-audio-daemon: playback stream ready (sink=%s, tlength=%uB)\n",
             actual_sink ? actual_sink : "<unknown>", attr.tlength);
 
     uint8_t buf[4096];
+    size_t carry = 0;
     uint32_t last_sent_lat = 0;
     int chunks = 0;
 
     while (g_running) {
-        ssize_t n = recv(conn, buf, sizeof(buf), 0);
-        if (n <= 0) {
-            if (n < 0 && errno == EINTR) continue;
+        ssize_t got = recv(conn, buf + carry, sizeof(buf) - carry, 0);
+        if (got <= 0) {
+            if (got < 0 && errno == EINTR) continue;
             break;
         }
+        size_t total = carry + (size_t)got;
+        size_t n = total & ~(size_t)3;  /* strict 4-byte S16_LE stereo frame alignment */
+        carry = total - n;
+        if (n == 0) continue;
         size_t off = 0;
         pa_threaded_mainloop_lock(g_ml);
-        while (off < (size_t)n && g_running) {
+        while (off < n && g_running) {
             if (!PA_STREAM_IS_GOOD(pa_stream_get_state(s))) {
-                off = (size_t)n;
-                n = -1;
+                off = n;
+                got = -1;
                 break;
             }
-            size_t avail = pa_stream_writable_size(s);
+            size_t avail = pa_stream_writable_size(s) & ~(size_t)3;
             if (avail == 0) {
                 pa_threaded_mainloop_wait(g_ml);
                 continue;
             }
-            size_t chunk = (size_t)n - off;
+            size_t chunk = n - off;
             if (chunk > avail) chunk = avail;
             if (pa_stream_write(s, buf + off, chunk, NULL, 0, PA_SEEK_RELATIVE) < 0) {
-                n = -1;
+                got = -1;
                 break;
             }
             off += chunk;
         }
-        /* Report real measured latency (ms) back to the HAL periodically.
-         * Never move an active stream mid-playback (causes audible crackling);
-         * xpolicy.conf.d/hybrisdroid.conf (group=ipcall) pins streams to
-         * sink.primary_output from sample 0. */
-        if (n > 0 && (++chunks % 8 == 0)) {
+        /* Report real measured latency (ms) back to the HAL periodically. */
+        if (got > 0 && (++chunks % 8 == 0)) {
             pa_usec_t usec = 0;
             int neg = 0;
             if (pa_stream_get_latency(s, &usec, &neg) == 0) {
@@ -285,7 +281,8 @@ static void handle_playback_conn(int conn) {
             }
         }
         pa_threaded_mainloop_unlock(g_ml);
-        if (n < 0) break;
+        if (carry > 0) memmove(buf, buf + n, carry);
+        if (got < 0) break;
     }
 
     pa_threaded_mainloop_lock(g_ml);
