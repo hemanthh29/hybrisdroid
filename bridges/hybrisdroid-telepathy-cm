@@ -32,6 +32,7 @@ IFACE_REQUESTS = "org.freedesktop.Telepathy.Connection.Interface.Requests"
 IFACE_PRESENCE = "org.freedesktop.Telepathy.Connection.Interface.SimplePresence"
 IFACE_CHANNEL = "org.freedesktop.Telepathy.Channel"
 IFACE_CALL1 = "org.freedesktop.Telepathy.Channel.Type.Call1"
+IFACE_CONTENT = "org.freedesktop.Telepathy.Call1.Content"
 IFACE_PROPS = "org.freedesktop.DBus.Properties"
 
 CONN_STATUS_CONNECTED = dbus.UInt32(0)
@@ -88,6 +89,42 @@ def _dispatch_android_action(pkg: str, android_id: str, action: str) -> None:
         )
 
 
+class CallContent(dbus.service.Object):
+    """Minimal Telepathy Call1.Content object for audio/video streams."""
+
+    def __init__(self, bus: dbus.Bus, path: str, name: str, media_type: int):
+        super().__init__(bus, path)
+        self.path = dbus.ObjectPath(path)
+        self.name = name
+        self.media_type = dbus.UInt32(media_type)  # 0=Audio, 1=Video
+
+    @dbus.service.method(IFACE_PROPS, in_signature="ss", out_signature="v")
+    def Get(self, iface, prop):
+        props = self.GetAll(iface)
+        if prop in props:
+            return props[prop]
+        raise dbus.exceptions.DBusException(
+            f"Unknown property {iface}.{prop}",
+            name="org.freedesktop.DBus.Error.UnknownProperty",
+        )
+
+    @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, iface):
+        if iface == IFACE_CONTENT:
+            return dbus.Dictionary({
+                "Interfaces": dbus.Array([], signature="s"),
+                "Name": dbus.String(self.name),
+                "Type": self.media_type,
+                "Disposition": dbus.UInt32(1),  # Initial
+                "Streams": dbus.Array([], signature="o"),
+            }, signature="sv")
+        return dbus.Dictionary({}, signature="sv")
+
+    @dbus.service.method(IFACE_CONTENT, in_signature="", out_signature="")
+    def Remove(self):
+        pass
+
+
 class CallChannel(dbus.service.Object):
     """Telepathy Call1 channel matching Sailfish voicecall's HandlerChannelFilter."""
 
@@ -105,6 +142,11 @@ class CallChannel(dbus.service.Object):
         self.is_video = bool(is_video)
         self.state = CALL_STATE_INITIALISED
         self.closed = False
+        self.contents: list[CallContent] = [
+            CallContent(conn.bus, f"{path}/ContentAudio", "audio", 0),
+        ]
+        if self.is_video:
+            self.contents.append(CallContent(conn.bus, f"{path}/ContentVideo", "video", 1))
 
     def immutable_props(self) -> dbus.Dictionary:
         return dbus.Dictionary({
@@ -135,7 +177,7 @@ class CallChannel(dbus.service.Object):
             f"{IFACE_CALL1}.MemberIdentifiers": dbus.Dictionary({
                 self.handle: dbus.String(self.contact_id),
             }, signature="us"),
-            f"{IFACE_CALL1}.Contents": dbus.Array([], signature="o"),
+            f"{IFACE_CALL1}.Contents": dbus.Array([c.path for c in self.contents], signature="o"),
         }, signature="sv")
 
     def _set_state(self, new_state: dbus.UInt32, reason_code: dbus.UInt32 = REASON_UNKNOWN,
@@ -220,6 +262,9 @@ class CallChannel(dbus.service.Object):
         self._set_state(CALL_STATE_ENDED, reason_code, actor, debug_msg)
         self.Closed()
         self.conn.on_channel_closed(self)
+        for c in self.contents:
+            c.remove_from_connection()
+        self.contents.clear()
         self.remove_from_connection()
 
 
