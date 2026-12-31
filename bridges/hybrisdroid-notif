@@ -328,6 +328,7 @@ def _poll_loop() -> None:
 _seen_notifs: list[str] = []
 _seen_set: set[str] = set()
 _last_call_raise: dict[str, float] = {}
+_last_call_accepted: dict[str, float] = {}
 _pending_call: tuple[str, str, float] | None = None
 _seen_lock = threading.Lock()
 NOTIF_APP_DIR = "/home/.hybrisdroid/data/data/org.hybrisdroid.home"
@@ -494,6 +495,14 @@ def _handle_post_json(data: dict) -> None:
     pkg = str(data.get("pkg", ""))
     if data.get("ev") == "removed" and data.get("is_call"):
         rid = str(data.get("id", ""))
+        # Apps replace their ringing notification with an ongoing notification
+        # ~50-300 ms after Answer; don't flash "Call ended" in voicecall-ui.
+        with _seen_lock:
+            acc_ts = _last_call_accepted.get(pkg, 0.0)
+        if time.monotonic() - acc_ts < 2.0:
+            print(f"hybrisdroid-notif: CALL REMOVED ignored right after accept pkg={pkg}", flush=True)
+            _restore_android_ring()
+            return
         print(f"hybrisdroid-notif: CALL REMOVED -> pkg={pkg} id={rid}", flush=True)
         _voip_bridge_ended(rid, pkg)
         return
@@ -773,11 +782,17 @@ def main() -> int:
         pass
     _load_seen()
     def _on_voip_call_action(pkg, action_id, action):
+        global _pending_call
         pkg_s = str(pkg)
         aid_s = str(action_id)
         act_s = str(action)
         print(f"hybrisdroid-notif: CallAction pkg={pkg_s} action={act_s} id={bool(aid_s)}", flush=True)
         _restore_android_ring()
+        with _seen_lock:
+            if _pending_call and _pending_call[0] == pkg_s:
+                _pending_call = None
+            if act_s == "accept":
+                _last_call_accepted[pkg_s] = time.monotonic()
         if not aid_s:
             return
         _trigger_open_intent(pkg_s, aid_s, raise_card=(act_s == "accept"))

@@ -244,9 +244,10 @@ class CallChannel(dbus.service.Object):
         self._set_state(CALL_STATE_ACTIVE, REASON_USER_REQUESTED, self.conn.self_handle, "active")
         _dispatch_android_action(self.conn.bridge, self.pkg, self.accept_id, "accept")
         # Sailfish voicecall-ui is audio-only; on video calls, release its call
-        # screen right after Answer so the raised Android video call UI owns the display.
+        # channel after the Android video UI has been raised on top so
+        # voicecall-ui never flashes "Call ended" in front of the user.
         if self.is_video:
-            GLib.timeout_add(350, self._release_ui_for_video)
+            GLib.timeout_add(1200, self._release_ui_for_video)
 
     def _release_ui_for_video(self) -> bool:
         if not self.closed:
