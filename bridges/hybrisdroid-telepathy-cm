@@ -269,11 +269,7 @@ class CallChannel(dbus.service.Object):
 
 
 def _call1_rcc() -> dbus.Array:
-    """Advertise standard Call1 audio/video support to voicecall-qt5."""
-    fixed = dbus.Dictionary({
-        f"{IFACE_CHANNEL}.ChannelType": dbus.String(IFACE_CALL1),
-        f"{IFACE_CHANNEL}.TargetHandleType": HANDLE_TYPE_CONTACT,
-    }, signature="sv")
+    """Advertise standard Call1 audio/video support matching Sailfish rakia.manager."""
     allowed = dbus.Array([
         f"{IFACE_CHANNEL}.TargetHandle",
         f"{IFACE_CHANNEL}.TargetID",
@@ -282,7 +278,20 @@ def _call1_rcc() -> dbus.Array:
         f"{IFACE_CALL1}.InitialVideo",
         f"{IFACE_CALL1}.InitialVideoName",
     ], signature="s")
-    return dbus.Array([dbus.Struct((fixed, allowed), signature="a{sv}as")], signature="(a{sv}as)")
+    audio_fixed = dbus.Dictionary({
+        f"{IFACE_CHANNEL}.ChannelType": dbus.String(IFACE_CALL1),
+        f"{IFACE_CHANNEL}.TargetHandleType": HANDLE_TYPE_CONTACT,
+        f"{IFACE_CALL1}.InitialAudio": dbus.Boolean(True),
+    }, signature="sv")
+    video_fixed = dbus.Dictionary({
+        f"{IFACE_CHANNEL}.ChannelType": dbus.String(IFACE_CALL1),
+        f"{IFACE_CHANNEL}.TargetHandleType": HANDLE_TYPE_CONTACT,
+        f"{IFACE_CALL1}.InitialVideo": dbus.Boolean(True),
+    }, signature="sv")
+    return dbus.Array([
+        dbus.Struct((audio_fixed, allowed), signature="a{sv}as"),
+        dbus.Struct((video_fixed, allowed), signature="a{sv}as"),
+    ], signature="(a{sv}as)")
 
 
 class VoipConnection(dbus.service.Object):
