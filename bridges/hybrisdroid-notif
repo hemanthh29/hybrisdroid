@@ -306,6 +306,15 @@ def _handle_post_json(data: dict) -> None:
         if dedup in _seen_notifs or (not title and not text):
             return
         _seen_notifs.add(dedup)
+    # Skip stale replayed unread notifications (older than 60s) on daemon
+    # restart or when Android re-posts an active notification group; never
+    # suppress incoming calls or notifications without a valid timestamp.
+    if not is_call and when.isdigit():
+        when_ms = int(when)
+        age_s = time.time() - (when_ms / 1000.0)
+        if when_ms > 0 and age_s > 60.0:
+            print(f"hybrisdroid-notif: skipped stale replay pkg={pkg} age={int(age_s)}s", flush=True)
+            return
     app_label = pkg.rsplit(".", 1)[-1].capitalize()
     print(
         f"hybrisdroid-notif: POST pkg={pkg} is_call={is_call} "
