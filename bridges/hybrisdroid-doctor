@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# HybrisDroid One-Command Diagnostics Tool (Phase 5)
+# Checks runtime auto-config, container state, binderfs, Wayland/PulseAudio
+# sockets, host bridge daemons, Android core services, camera/mic, battery,
+# Wi-Fi/GNSS/sensors, crash buffer, and delegates to hybrisdroid-security-audit.
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+LXC_BASE="${CONTAINER_ROOT:-/home/.hybrisdroid}/lxc"
+LXC_NAME="hybrisdroid"
+LXC="lxc-attach -P $LXC_BASE -n $LXC_NAME --"
+PASS=0
+WARN=0
+FAIL=0
+
+ok()   { printf "  [PASS] %-30s %s\n" "$1" "$2"; PASS=$((PASS + 1)); }
+warn() { printf "  [WARN] %-30s %s\n" "$1" "$2"; WARN=$((WARN + 1)); }
+fail() { printf "  [FAIL] %-30s %s\n" "$1" "$2"; FAIL=$((FAIL + 1)); }
+
+echo "=== HybrisDroid Doctor ==="
+
+# 1. Auto-config summary
+if [ -x "$BIN_DIR/hybrisdroid-autoconfig" ]; then
+    echo "-- Runtime Auto-Config --"
+    "$BIN_DIR/hybrisdroid-autoconfig" --summary | sed 's/^/  /'
+elif [ -x "/home/.hybrisdroid/bin/hybrisdroid-autoconfig" ]; then
+    echo "-- Runtime Auto-Config --"
+    /home/.hybrisdroid/bin/hybrisdroid-autoconfig --summary | sed 's/^/  /'
+fi
+
+# 2. Container state & boot completion
+echo "-- Container --"
+STATE="$(lxc-info -P "$LXC_BASE" -n "$LXC_NAME" -sH 2>/dev/null || echo STOPPED)"
+if [ "$STATE" = "RUNNING" ]; then
+    PID="$(lxc-info -P "$LXC_BASE" -n "$LXC_NAME" -pH 2>/dev/null || echo 0)"
+    ok "LXC container" "RUNNING (pid=$PID)"
+else
+    fail "LXC container" "$STATE"
+fi
+
+if [ "$STATE" = "RUNNING" ]; then
+    BOOT="$($LXC /system/bin/getprop sys.boot_completed 2>/dev/null || echo 0)"
+    if [ "$BOOT" = "1" ]; then
+        ok "Android boot_completed" "1"
+    else
+        fail "Android boot_completed" "${BOOT:-0}"
+    fi
+fi
+
+# 3. Host prerequisites (binderfs, bridge, sockets)
+echo "-- Host Interfaces --"
+for node in puddlejumper vndpuddlejumper hwpuddlejumper; do
+    if [ -e "/dev/binderfs/$node" ]; then
+        ok "binderfs/$node" "present"
+    else
+        fail "binderfs/$node" "missing"
+    fi
+done
+if [ -d /sys/class/net/hybrisdroid0 ]; then
+    ok "bridge hybrisdroid0" "up"
+else
+    fail "bridge hybrisdroid0" "missing"
+fi
+if [ -S /run/display/wayland-0 ]; then
+    ok "Wayland socket" "/run/display/wayland-0"
+else
+    warn "Wayland socket" "missing /run/display/wayland-0"
+fi
+PULSE_SOCK="$(find /run/user -maxdepth 3 -name native -path '*/pulse/native' 2>/dev/null | head -n 1 || true)"
+if [ -n "$PULSE_SOCK" ]; then
+    ok "PulseAudio socket" "$PULSE_SOCK"
+else
+    fail "PulseAudio socket" "not found"
+fi
+
+# 4. Host bridge daemons
+echo "-- Host Bridges --"
+for d in hybrisdroid-audio hybrisdroid-haptics hybrisdroid-notif hybrisdroid-rotation hybrisdroid-settings-sync hybrisdroid-sensors-feed hybrisdroid-clipboard-sync hybrisdroid-net hybrisdroid-watcher hybrisdroid-location hybrisdroid-wifi-scan; do
+    if pgrep -f "/$d(\$| )" >/dev/null 2>&1; then
+        ok "$d" "running"
+    else
+        warn "$d" "not running"
+    fi
+done
+
+# 5. Android services & health
+if [ "$STATE" = "RUNNING" ]; then
+    echo "-- Android Services --"
+    for svc in SurfaceFlinger activity window media.audio_flinger media.camera android.hardware.health.IHealth/default; do
+        if $LXC /system/bin/service check "$svc" 2>/dev/null | grep -q "found"; then
+            ok "service $svc" "found"
+        else
+            fail "service $svc" "missing"
+        fi
+    done
+
+    # Non-root health check
+    HUID="$($LXC /system/bin/ps -A -o UID,ARGS 2>/dev/null | awk '/hybrisdroid-health/{print $1; exit}' || true)"
+    if [ -n "$HUID" ] && [ "$HUID" != "0" ]; then
+        ok "hybrisdroid-health UID" "non-root (uid=$HUID)"
+    elif [ -n "$HUID" ]; then
+        warn "hybrisdroid-health UID" "running as root (uid=0)"
+    else
+        warn "hybrisdroid-health" "not running (vendor health HAL may be active)"
+    fi
+
+    # Battery snapshot
+    BATT="$($LXC /system/bin/dumpsys battery 2>/dev/null | awk -F': ' '/level:|status:/{printf "%s=%s ",$1,$2}' | xargs || true)"
+    [ -n "$BATT" ] && ok "battery state" "$BATT" || warn "battery state" "unavailable"
+
+    # Camera mode
+    CAM_CNT="$($LXC /system/bin/dumpsys media.camera 2>/dev/null | awk -F': ' '/^Number of camera devices:/{print $2; exit}' || echo 0)"
+    if [ "${CAM_CNT:-0}" -gt 0 ] 2>/dev/null; then
+        ok "camera2 devices" "$CAM_CNT active (Android owns camera)"
+    else
+        ok "camera2 mode" "0 devices (Sailfish owns camera; run hybrisdroid-camera enable)"
+    fi
+
+    # Notification socket permissions
+    NSOCK="/home/.hybrisdroid/data/data/org.hybrisdroid.home/files/notif.sock"
+    if [ -S "$NSOCK" ]; then
+        NMODE="$(stat -c '%a' "$NSOCK" 2>/dev/null || echo '?')"
+        if [ "$NMODE" = "600" ]; then
+            ok "notif.sock mode" "0600"
+        else
+            warn "notif.sock mode" "0$NMODE (expected 0600)"
+        fi
+    else
+        warn "notif.sock" "not present yet"
+    fi
+
+    # Crash buffer
+    CRASH_LINES="$($LXC /system/bin/logcat -b crash -d 2>/dev/null | grep -cvE '^[-=]' || true)"
+    if [ "${CRASH_LINES:-0}" -eq 0 ] 2>/dev/null; then
+        ok "Android crash buffer" "0 lines"
+    else
+        warn "Android crash buffer" "$CRASH_LINES line(s)"
+    fi
+fi
+
+# 6. Delegate security audit if present
+if [ -x "/home/.hybrisdroid/bin/hybrisdroid-security-audit" ]; then
+    echo "-- Security Audit --"
+    if /home/.hybrisdroid/bin/hybrisdroid-security-audit | tail -n 1 | grep -q "0 failure"; then
+        ok "hybrisdroid-security-audit" "PASS (0 failures)"
+    else
+        fail "hybrisdroid-security-audit" "see hybrisdroid-security-audit"
+    fi
+fi
+
+echo "=== Summary: $PASS pass, $WARN warn, $FAIL fail ==="
+[ "$FAIL" -eq 0 ]

@@ -25,7 +25,6 @@ LXC_BASE = "/home/.hybrisdroid/lxc"
 LXC_NAME = "hybrisdroid"
 BIN_DIR = "/home/.hybrisdroid/bin"
 DESKTOP_DIR = "/home/defaultuser/.local/share/applications"
-PROFILE = "/home/.hybrisdroid/profiles/luigi.conf"
 
 
 def _lxc_info() -> dict[str, str]:
@@ -60,7 +59,7 @@ class HybrisDroidControl(dbus.service.Object):
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")
     def Start(self):
-        r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-start"), PROFILE], check=False)
+        r = subprocess.run([os.path.join(BIN_DIR, "hybrisdroid-start")], check=False)
         return r.returncode == 0
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="b")

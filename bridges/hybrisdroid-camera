@@ -114,7 +114,7 @@ case "$CMD" in
         fi
         echo "hybrisdroid-camera: exposing V4L2 camera nodes inside container..."
         bind_camera_nodes
-        echo "hybrisdroid-camera: starting IDisplayConfig@2.0 stub + Android camera provider + cameraserver..."
+        echo "hybrisdroid-camera: starting IDisplayConfig@2.0 stub + Android camera provider..."
         if ! $LXC /system/bin/pidof hybrisdroid-display-config >/dev/null 2>&1; then
             setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -- /system/bin/env \
                 LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
@@ -122,27 +122,59 @@ case "$CMD" in
                 </dev/null >/tmp/hybrisdroid-dispconfig.log 2>&1 &
             sleep 0.3
         fi
+        # Stop existing cameraserver first so only ONE instance owns media.camera
+        $LXC /system/bin/setprop ctl.stop hybrisdroid_cameraserver 2>/dev/null || true
+        $LXC /system/bin/sh -c "killall -9 cameraserver android.hardware.camera.provider@2.4-service_64 2>/dev/null || true" || true
+        sleep 0.3
         setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -- /system/bin/env \
             LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
             /vendor/bin/hw/android.hardware.camera.provider@2.4-service_64 \
             </dev/null >/tmp/hybrisdroid-camprov.log 2>&1 &
-        sleep 1.2
-        setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -u 1047 -g 1047 -- /system/bin/env \
-            LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
-            /system/bin/cameraserver \
-            </dev/null >/tmp/hybrisdroid-cameraserver.log 2>&1 &
-        sleep 1.5
+        # Wait for ICameraProvider/legacy/0 to actually finish CamX init & register
+        echo "hybrisdroid-camera: waiting for ICameraProvider/legacy/0 registration..."
+        reg_ok=0
+        for _ in $(seq 1 40); do
+            if $LXC /system/bin/lshal list android.hardware.camera.provider@2.4::ICameraProvider/legacy/0 2>/dev/null | grep -q "legacy/0"; then
+                reg_ok=1
+                break
+            fi
+            if $LXC /system/bin/logcat -d -t 80 2>/dev/null | grep -q "Registered.*ICameraProvider"; then
+                reg_ok=1
+                break
+            fi
+            sleep 0.3
+        done
+        if [ "$reg_ok" -eq 1 ]; then
+            echo "hybrisdroid-camera: ICameraProvider registered"
+        else
+            echo "hybrisdroid-camera: WARNING: timed out waiting for ICameraProvider (starting cameraserver anyway)" >&2
+        fi
+        $LXC /system/bin/setprop ctl.start hybrisdroid_cameraserver 2>/dev/null || \
+            setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -u 1047 -g 1047 -- /system/bin/env \
+                LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
+                /system/bin/cameraserver \
+                </dev/null >/tmp/hybrisdroid-cameraserver.log 2>&1 &
+        for _ in $(seq 1 20); do
+            if $LXC /system/bin/service check media.camera 2>/dev/null | grep -q "found"; then
+                break
+            fi
+            sleep 0.25
+        done
+        sleep 0.5
         $LXC /system/bin/service check media.camera || true
         echo "hybrisdroid-camera: enabled (run 'hybrisdroid-camera disable' to return camera to Sailfish)"
         ;;
     disable)
         echo "hybrisdroid-camera: stopping Android camera services..."
+        $LXC /system/bin/setprop ctl.stop hybrisdroid_cameraserver 2>/dev/null || true
         $LXC /system/bin/sh -c "
             killall -9 cameraserver android.hardware.camera.provider@2.4-service_64 2>/dev/null || true
         " || true
         sleep 0.5
         echo "hybrisdroid-camera: hiding V4L2 camera nodes from container..."
         remove_camera_nodes
+        # Keep a clean 0-camera cameraserver running so CameraManagerGlobal never spams retries
+        $LXC /system/bin/setprop ctl.start hybrisdroid_cameraserver 2>/dev/null || true
         echo "hybrisdroid-camera: restarting host $HOST_SVC..."
         /system/bin/setprop ctl.start "$HOST_SVC"
         sleep 0.8
