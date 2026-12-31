@@ -353,8 +353,9 @@ def _handle_post_json(data: dict) -> None:
                 _seen_set.discard(old)
             _save_seen()
     # For older replayed unread notifications (>60s), keep them in Sailfish Events
-    # & lockscreen icons but omit the popup preview banner (never suppress calls).
-    suppress_banner = False
+    # & lockscreen icons but omit the popup preview banner. Also skip the banner
+    # when auto-raising a full-screen incoming call UI so it doesn't cover the call.
+    suppress_banner = bool(is_call and android_id)
     if not is_call and when.isdigit():
         when_ms = int(when)
         age_s = time.time() - (when_ms / 1000.0)
