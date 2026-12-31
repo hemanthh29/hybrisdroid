@@ -133,9 +133,9 @@ static void handle_playback_conn(int conn) {
     };
     pa_buffer_attr attr;
     attr.maxlength = (uint32_t)-1;
-    attr.tlength = (uint32_t)pa_usec_to_bytes(80000, &ss);
-    attr.prebuf = (uint32_t)pa_usec_to_bytes(40000, &ss);
-    attr.minreq = (uint32_t)pa_usec_to_bytes(20000, &ss);
+    attr.tlength = (uint32_t)pa_usec_to_bytes(45000, &ss);
+    attr.prebuf = (uint32_t)pa_usec_to_bytes(20000, &ss);
+    attr.minreq = (uint32_t)pa_usec_to_bytes(15000, &ss);
     attr.fragsize = (uint32_t)-1;
 
     pa_proplist *pl = pa_proplist_new();
@@ -250,7 +250,7 @@ static void handle_record_conn(int conn) {
     attr.tlength = (uint32_t)-1;
     attr.prebuf = (uint32_t)-1;
     attr.minreq = (uint32_t)-1;
-    attr.fragsize = (uint32_t)pa_usec_to_bytes(40000, &ss);
+    attr.fragsize = (uint32_t)pa_usec_to_bytes(20000, &ss);
 
     pa_proplist *pl = pa_proplist_new();
     pa_proplist_sets(pl, PA_PROP_MEDIA_NAME, "HybrisDroidMic");
