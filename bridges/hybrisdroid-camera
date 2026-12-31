@@ -124,7 +124,7 @@ case "$CMD" in
         fi
         # Stop existing cameraserver first so only ONE instance owns media.camera
         $LXC /system/bin/setprop ctl.stop hybrisdroid_cameraserver 2>/dev/null || true
-        $LXC /system/bin/sh -c "killall -9 cameraserver android.hardware.camera.provider@2.4-service_64 2>/dev/null || true" || true
+        $LXC /system/bin/sh -c "killall -9 cameraserver provider@2.4-service_64 android.hardware.camera.provider@2.4-service_64 2>/dev/null || true" || true
         sleep 0.3
         setsid lxc-attach -P "$LXC_BASE" -n "$LXC_NAME" -- /system/bin/env \
             LD_PRELOAD=/usr/libexec/droid-hybris/system/lib64/libselinux_stubs.so \
@@ -178,7 +178,7 @@ case "$CMD" in
     _watchdog)
         sleep 2
         while [ "$(cat /run/hybrisdroid/camera_mode 2>/dev/null || echo sailfish)" = "android" ]; do
-            if ! $LXC /system/bin/pidof android.hardware.camera.provider@2.4-service_64 >/dev/null 2>&1; then
+            if ! $LXC /system/bin/pidof provider@2.4-service_64 android.hardware.camera.provider@2.4-service_64 >/dev/null 2>&1; then
                 echo "hybrisdroid-camera: watchdog detected provider exit — restoring Sailfish camera"
                 "$0" disable
                 exit 0
@@ -197,7 +197,7 @@ case "$CMD" in
         echo "hybrisdroid-camera: stopping Android camera services..."
         $LXC /system/bin/setprop ctl.stop hybrisdroid_cameraserver 2>/dev/null || true
         $LXC /system/bin/sh -c "
-            killall -9 cameraserver android.hardware.camera.provider@2.4-service_64 2>/dev/null || true
+            killall -9 cameraserver provider@2.4-service_64 android.hardware.camera.provider@2.4-service_64 2>/dev/null || true
         " || true
         sleep 0.5
         echo "hybrisdroid-camera: hiding V4L2 camera nodes from container..."
