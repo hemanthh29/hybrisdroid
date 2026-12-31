@@ -239,6 +239,12 @@ public class NotifListenerService extends NotificationListenerService {
             || (ch != null && ch.toLowerCase().contains("voip"))
             || hasCallActions;
 
+        // Skip silent ongoing / foreground-service status notifications
+        // (e.g. "Checking for new messages", sync/backup progress) unless it's a call.
+        if (!isCall && (n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE)) != 0) {
+            return;
+        }
+
         Bundle extras = n.extras;
         CharSequence titleCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TITLE) : null;
         CharSequence textCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TEXT) : null;
