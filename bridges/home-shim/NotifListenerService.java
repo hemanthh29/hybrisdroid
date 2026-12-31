@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.database.ContentObserver;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,6 +23,8 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -287,9 +291,26 @@ public class NotifListenerService extends NotificationListenerService {
             if (actionsJson.length() > 0) {
                 obj.put("actions", actionsJson);
             }
-            Log.i(TAG, "POST " + obj.toString());
+            // Send full payload over org.hybrisdroid.home's private 0600 Unix socket
+            // (never write notification title/text to shared Android logcat).
+            boolean sent = sendPrivateNotif(obj.toString());
+            Log.i(TAG, "POST id=" + id + " pkg=" + pkg + " call=" + isCall + " sock=" + sent);
         } catch (Throwable t) {
             Log.w(TAG, "POST err: " + t.getMessage());
+        }
+    }
+
+    private boolean sendPrivateNotif(String payload) {
+        String sockPath = getFilesDir().getAbsolutePath() + "/notif.sock";
+        try (LocalSocket sock = new LocalSocket()) {
+            sock.connect(new LocalSocketAddress(sockPath, LocalSocketAddress.Namespace.FILESYSTEM));
+            OutputStream out = sock.getOutputStream();
+            out.write((payload + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "notif.sock send failed: " + t.getMessage());
+            return false;
         }
     }
 

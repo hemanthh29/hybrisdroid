@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -273,9 +274,91 @@ def _poll_loop() -> None:
         time.sleep(2.5)
 
 
+_seen_notifs: set[str] = set()
+_seen_lock = threading.Lock()
+NOTIF_APP_DIR = "/home/.hybrisdroid/data/data/org.hybrisdroid.home"
+NOTIF_SOCK_PATH = f"{NOTIF_APP_DIR}/files/notif.sock"
+
+
+def _handle_post_json(data: dict) -> None:
+    pkg = str(data.get("pkg", ""))
+    title = str(data.get("title", "")).strip()
+    text = str(data.get("text", "")).strip()
+    when = str(data.get("when", ""))
+    android_id = str(data.get("id", "")) if data.get("has_intent") else ""
+    tl = text.lower()
+    is_call = bool(data.get("is_call", False)) or (
+        "call" in tl
+        and "missed" not in tl
+        and "call back" not in tl
+    )
+    extra_actions = data.get("actions") if isinstance(data.get("actions"), list) else None
+    dedup = f"{pkg}|{when}|{title}|{text}"
+    with _seen_lock:
+        if dedup in _seen_notifs or (not title and not text):
+            return
+        _seen_notifs.add(dedup)
+    app_label = pkg.rsplit(".", 1)[-1].capitalize()
+    print(
+        f"hybrisdroid-notif: POST pkg={pkg} is_call={is_call} "
+        f"has_intent={bool(android_id)} actions={len(extra_actions or [])}",
+        flush=True,
+    )
+    try:
+        send_sailfish_notification(
+            app_label, title or app_label, text,
+            pkg=pkg, android_id=android_id,
+            extra_actions=extra_actions, is_call=is_call,
+        )
+    except Exception as exc:
+        print(f"hybrisdroid-notif: notify err: {exc}", flush=True)
+    # Auto-wake and bring incoming VoIP call UI straight to foreground
+    if is_call and android_id:
+        print(f"hybrisdroid-notif: INCOMING CALL -> waking & raising {pkg}", flush=True)
+        _trigger_open_intent(pkg, android_id, raise_card=True)
+
+
+def _private_socket_loop() -> None:
+    """Receive notifications over org.hybrisdroid.home's private 0600 Unix socket."""
+    while not os.path.isdir(NOTIF_APP_DIR):
+        time.sleep(1.0)
+    st = os.stat(NOTIF_APP_DIR)
+    files_dir = os.path.dirname(NOTIF_SOCK_PATH)
+    os.makedirs(files_dir, exist_ok=True)
+    os.chown(files_dir, st.st_uid, st.st_gid)
+    os.chmod(files_dir, 0o700)
+    if os.path.exists(NOTIF_SOCK_PATH):
+        os.unlink(NOTIF_SOCK_PATH)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(NOTIF_SOCK_PATH)
+    os.chown(NOTIF_SOCK_PATH, st.st_uid, st.st_gid)
+    os.chmod(NOTIF_SOCK_PATH, 0o600)
+    srv.listen(8)
+    print(f"hybrisdroid-notif: listening privately on {NOTIF_SOCK_PATH} (0600 uid={st.st_uid})", flush=True)
+    while True:
+        try:
+            conn, _ = srv.accept()
+            with conn:
+                buf = b""
+                while True:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                for raw in buf.decode("utf-8", errors="replace").splitlines():
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        _handle_post_json(json.loads(raw))
+                    except Exception:
+                        continue
+        except Exception:
+            time.sleep(0.2)
+
+
 def _listener_loop() -> None:
-    """Follow HybrisDroidNotif logcat stream (0% polling CPU, exact contentIntent)."""
-    seen: set[str] = set()
+    """Backward-compat fallback only for older APKs (new APKs never log text)."""
     post_re = re.compile(r"HybrisDroidNotif.*:\s*POST\s+(\{.*\})")
     while True:
         proc = None
@@ -293,44 +376,9 @@ def _listener_loop() -> None:
                 if not m:
                     continue
                 try:
-                    data = json.loads(m.group(1))
+                    _handle_post_json(json.loads(m.group(1)))
                 except Exception:
                     continue
-                pkg = str(data.get("pkg", ""))
-                title = str(data.get("title", "")).strip()
-                text = str(data.get("text", "")).strip()
-                when = str(data.get("when", ""))
-                android_id = str(data.get("id", "")) if data.get("has_intent") else ""
-                tl = text.lower()
-                is_call = bool(data.get("is_call", False)) or (
-                    "call" in tl
-                    and "missed" not in tl
-                    and "call back" not in tl
-                )
-                extra_actions = data.get("actions") if isinstance(data.get("actions"), list) else None
-                dedup = f"{pkg}|{when}|{title}|{text}"
-                if dedup in seen or (not title and not text):
-                    continue
-                seen.add(dedup)
-                app_label = pkg.rsplit(".", 1)[-1].capitalize()
-                print(
-                    f"hybrisdroid-notif: POST pkg={pkg} is_call={is_call} "
-                    f"has_intent={bool(android_id)} actions={len(extra_actions or [])} "
-                    f"kw=({('incoming' in tl)},{('call' in tl)},{('missed' in tl)})",
-                    flush=True,
-                )
-                try:
-                    send_sailfish_notification(
-                        app_label, title or app_label, text,
-                        pkg=pkg, android_id=android_id,
-                        extra_actions=extra_actions, is_call=is_call,
-                    )
-                except Exception as exc:
-                    print(f"hybrisdroid-notif: notify err: {exc}", flush=True)
-                # Auto-wake and bring incoming VoIP call UI straight to foreground
-                if is_call and android_id:
-                    print(f"hybrisdroid-notif: INCOMING CALL -> waking & raising {pkg}", flush=True)
-                    _trigger_open_intent(pkg, android_id, raise_card=True)
         except Exception:
             time.sleep(2.0)
         finally:
@@ -430,6 +478,7 @@ def main() -> int:
         )
     except Exception:
         pass
+    threading.Thread(target=_private_socket_loop, daemon=True).start()
     threading.Thread(target=_listener_loop, daemon=True).start()
     threading.Thread(target=_telecom_listener_loop, daemon=True).start()
     loop = GLib.MainLoop()
