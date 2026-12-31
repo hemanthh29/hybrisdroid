@@ -60,38 +60,13 @@ NAV_BIN = "/home/.hybrisdroid/bin/hybrisdroid-nav"
 WM_BIN = "/home/.hybrisdroid/bin/hybrisdroid-wm"
 
 
-def _dispatch_android_action(pkg: str, android_id: str, action: str) -> None:
-    """Invoke accept/decline via NotifListenerService's OPEN_NOTIF broadcast."""
-    if not android_id:
+def _dispatch_android_action(bridge: "VoipBridgeService | None", pkg: str,
+                             android_id: str, action: str) -> None:
+    """Emit CallAction over session D-Bus so root hybrisdroid-notif executes OPEN_NOTIF."""
+    if not android_id or bridge is None:
         return
-    if action == "accept":
-        subprocess.Popen([NAV_BIN, "wakeup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.Popen(
-            LXC + [
-                "/system/bin/am", "broadcast",
-                "-a", "org.hybrisdroid.home.OPEN_NOTIF",
-                "-p", "org.hybrisdroid.home",
-                "--es", "id", android_id,
-            ],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        if pkg:
-            def _raise() -> None:
-                time.sleep(0.25)
-                subprocess.run([WM_BIN, "raise", pkg, pkg], check=False,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            import threading
-            threading.Thread(target=_raise, daemon=True).start()
-    elif action == "hangup":
-        subprocess.Popen(
-            LXC + [
-                "/system/bin/am", "broadcast",
-                "-a", "org.hybrisdroid.home.OPEN_NOTIF",
-                "-p", "org.hybrisdroid.home",
-                "--es", "id", android_id,
-            ],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+    bridge.CallAction(pkg, android_id, action)
+    print(f"hybrisdroid-telepathy-cm: emitted CallAction pkg={pkg} action={action}", flush=True)
 
 
 class CallContent(dbus.service.Object):
@@ -266,14 +241,14 @@ class CallChannel(dbus.service.Object):
         print(f"hybrisdroid-telepathy-cm: call ACCEPTED pkg={self.pkg} video={self.is_video} id={bool(self.accept_id)}", flush=True)
         self._set_state(CALL_STATE_ACCEPTED, REASON_USER_REQUESTED, self.conn.self_handle, "accepted")
         self._set_state(CALL_STATE_ACTIVE, REASON_USER_REQUESTED, self.conn.self_handle, "active")
-        _dispatch_android_action(self.pkg, self.accept_id, "accept")
+        _dispatch_android_action(self.conn.bridge, self.pkg, self.accept_id, "accept")
 
     @dbus.service.method(IFACE_CALL1, in_signature="uss", out_signature="")
     def Hangup(self, reason_code, detailed_reason, message):
         self._cancel_timeout()
         print(f"hybrisdroid-telepathy-cm: call HANGUP pkg={self.pkg} reason={reason_code} id={bool(self.decline_id)}", flush=True)
         self.conn.mark_declined(self.pkg)
-        _dispatch_android_action(self.pkg, self.decline_id, "hangup")
+        _dispatch_android_action(self.conn.bridge, self.pkg, self.decline_id, "hangup")
         self.close_internal(REASON_USER_REQUESTED, self.conn.self_handle, "hangup")
 
     @dbus.service.method(IFACE_CHANNEL, in_signature="", out_signature="")
@@ -337,6 +312,7 @@ class VoipConnection(dbus.service.Object):
         self.rev_handles: dict[str, int] = {"hybrisdroid-self": 1}
         self.channels: dict[str, CallChannel] = {}
         self._declined_at: dict[str, float] = {}
+        self.bridge: VoipBridgeService | None = None
 
     def mark_declined(self, pkg: str) -> None:
         self._declined_at[pkg] = time.monotonic()
@@ -580,6 +556,12 @@ class VoipBridgeService(dbus.service.Object):
         self.bus_name = dbus.service.BusName(BRIDGE_BUS, bus=bus)
         super().__init__(self.bus_name, BRIDGE_PATH)
         self.cm = cm
+        if self.cm.conn is not None:
+            self.cm.conn.bridge = self
+
+    @dbus.service.signal(BRIDGE_BUS, signature="sss")
+    def CallAction(self, pkg, action_id, action):
+        pass
 
     @dbus.service.method(BRIDGE_BUS, in_signature="ssssb", out_signature="s")
     def IncomingCall(self, pkg, app_label, caller, android_id, is_video):

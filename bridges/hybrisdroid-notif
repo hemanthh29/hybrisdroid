@@ -688,6 +688,21 @@ def main() -> int:
     except Exception:
         pass
     _load_seen()
+    def _on_voip_call_action(pkg, action_id, action):
+        pkg_s = str(pkg)
+        aid_s = str(action_id)
+        act_s = str(action)
+        print(f"hybrisdroid-notif: CallAction pkg={pkg_s} action={act_s} id={bool(aid_s)}", flush=True)
+        if not aid_s:
+            return
+        _trigger_open_intent(pkg_s, aid_s, raise_card=(act_s == "accept"))
+
+    bus.add_signal_receiver(
+        _on_voip_call_action,
+        signal_name="CallAction",
+        dbus_interface="org.hybrisdroid.VoipBridge",
+        bus_name="org.hybrisdroid.VoipBridge",
+    )
     threading.Thread(target=_private_socket_loop, daemon=True).start()
     threading.Thread(target=_listener_loop, daemon=True).start()
     threading.Thread(target=_telecom_listener_loop, daemon=True).start()
