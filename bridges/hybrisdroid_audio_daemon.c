@@ -36,6 +36,7 @@
 #define DEFAULT_GID 100000
 #define DEFAULT_PULSE_RUNTIME "/run/user/100000/pulse"
 #define DEFAULT_XDG_RUNTIME "/run/user/100000"
+#define RING_MUTE_FLAG "/run/hybrisdroid/ring_mute"
 
 static volatile sig_atomic_t g_running = 1;
 static pa_threaded_mainloop *g_ml = NULL;
@@ -244,6 +245,12 @@ static void handle_playback_conn(int conn) {
         size_t n = total & ~(size_t)3;  /* strict 4-byte S16_LE stereo frame alignment */
         carry = total - n;
         if (n == 0) continue;
+        /* While Sailfish voicecall-ui is ringing (before Accept/Hangup), zero
+         * Android playback PCM so no app can double-ring regardless of which
+         * Android audio stream it uses (STREAM_RING, MUSIC, or VOICE_CALL). */
+        if (access(RING_MUTE_FLAG, F_OK) == 0) {
+            memset(buf, 0, n);
+        }
         size_t off = 0;
         pa_threaded_mainloop_lock(g_ml);
         while (off < n && g_running) {

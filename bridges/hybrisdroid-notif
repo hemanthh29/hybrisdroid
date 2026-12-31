@@ -385,51 +385,44 @@ _saved_ring_vol: int | None = None
 _ring_restore_timer: threading.Timer | None = None
 
 
+RING_MUTE_FLAG = "/run/hybrisdroid/ring_mute"
+
+
 def _mute_android_ring() -> None:
-    """Temporarily mute Android STREAM_RING while Sailfish voicecall-ui rings."""
-    global _saved_ring_vol, _ring_restore_timer
+    """Silence Android audio output with 0 ms latency while Sailfish voicecall-ui rings."""
+    global _ring_restore_timer
     with _ring_lock:
         if _ring_restore_timer is not None:
             _ring_restore_timer.cancel()
-        if _saved_ring_vol is None:
-            try:
-                out = subprocess.check_output(
-                    LXC + ["/system/bin/cmd", "media_session", "volume", "--stream", "2", "--get"],
-                    text=True, stderr=subprocess.STDOUT, timeout=3,
-                )
-                m = re.search(r"volume is (\d+)", out)
-                if m:
-                    vol = int(m.group(1))
-                    if vol > 0:
-                        _saved_ring_vol = vol
-            except Exception:
-                return
-        if _saved_ring_vol is not None:
-            subprocess.Popen(
-                LXC + ["/system/bin/cmd", "media_session", "volume", "--stream", "2", "--set", "0"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            _ring_restore_timer = threading.Timer(45.0, _restore_android_ring)
-            _ring_restore_timer.daemon = True
-            _ring_restore_timer.start()
-            print(f"hybrisdroid-notif: muted Android STREAM_RING (saved={_saved_ring_vol})", flush=True)
+        try:
+            os.makedirs(os.path.dirname(RING_MUTE_FLAG), exist_ok=True)
+            with open(RING_MUTE_FLAG, "w", encoding="utf-8") as f:
+                f.write("1\n")
+            os.chmod(RING_MUTE_FLAG, 0o644)
+        except OSError:
+            pass
+        _ring_restore_timer = threading.Timer(45.0, _restore_android_ring)
+        _ring_restore_timer.daemon = True
+        _ring_restore_timer.start()
+        print("hybrisdroid-notif: ring_mute ON (voicecall-ui ringing)", flush=True)
 
 
 def _restore_android_ring() -> None:
-    """Restore Android STREAM_RING after ringing ends or call is answered/declined."""
-    global _saved_ring_vol, _ring_restore_timer
+    """Unmute Android audio output immediately when ringing ends."""
+    global _ring_restore_timer
     with _ring_lock:
         if _ring_restore_timer is not None:
             _ring_restore_timer.cancel()
             _ring_restore_timer = None
-        vol = _saved_ring_vol
-        _saved_ring_vol = None
-    if vol is not None:
-        subprocess.Popen(
-            LXC + ["/system/bin/cmd", "media_session", "volume", "--stream", "2", "--set", str(vol)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        print(f"hybrisdroid-notif: restored Android STREAM_RING={vol}", flush=True)
+        removed = False
+        try:
+            if os.path.exists(RING_MUTE_FLAG):
+                os.unlink(RING_MUTE_FLAG)
+                removed = True
+        except OSError:
+            pass
+    if removed:
+        print("hybrisdroid-notif: ring_mute OFF", flush=True)
 
 
 def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
@@ -454,7 +447,7 @@ def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
             f"accept={bool(accept_id)} decline={bool(decline_id)}",
             flush=True,
         )
-        threading.Thread(target=_mute_android_ring, daemon=True).start()
+        _mute_android_ring()
         return True
     except Exception as exc:
         print(f"hybrisdroid-notif: VoipBridge unavailable ({exc}), using banner", flush=True)
