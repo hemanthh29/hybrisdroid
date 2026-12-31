@@ -21,6 +21,7 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkProvider;
 import android.net.NetworkRequest;
 import android.net.NetworkScore;
+import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiInfo;
 import android.os.Handler;
 import android.os.Looper;
@@ -97,8 +98,11 @@ public final class HybrisDroidNet {
         String transport = "";
         String label = "";
         String bssid = "";
+        String wpaState = "";
         int rssi = -55;
         int freq = 0;
+        int txMbps = 0;
+        int rxMbps = 0;
     }
 
     private static TransportInfo readTransport() {
@@ -116,9 +120,13 @@ public final class HybrisDroidNet {
                 if (conn != null) {
                     info.label = conn.optString("ssid", "");
                     info.bssid = conn.optString("bssid", "");
+                    info.wpaState = conn.optString("wpa_state", "");
                     info.freq = conn.optInt("freq", 0);
+                    info.rssi = conn.optInt("rssi", info.rssi);
+                    info.txMbps = conn.optInt("tx_mbps", 0);
+                    info.rxMbps = conn.optInt("rx_mbps", 0);
                 }
-                if (!info.bssid.isEmpty()) {
+                if (!info.bssid.isEmpty() && (conn == null || !conn.has("rssi"))) {
                     JSONArray nets = obj.optJSONArray("networks");
                     if (nets != null) {
                         for (int i = 0; i < nets.length(); i++) {
@@ -184,6 +192,8 @@ public final class HybrisDroidNet {
         int androidTransport = isWifi
                 ? NetworkCapabilities.TRANSPORT_WIFI
                 : NetworkCapabilities.TRANSPORT_CELLULAR;
+        int upKbps = (isWifi && info.txMbps > 0) ? info.txMbps * 1000 : 100000;
+        int dnKbps = (isWifi && info.rxMbps > 0) ? info.rxMbps * 1000 : 100000;
         NetworkCapabilities.Builder ncb = new NetworkCapabilities.Builder()
                 .addTransportType(androidTransport)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -193,8 +203,8 @@ public final class HybrisDroidNet {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VCN_MANAGED)
-                .setLinkUpstreamBandwidthKbps(100000)
-                .setLinkDownstreamBandwidthKbps(100000);
+                .setLinkUpstreamBandwidthKbps(upKbps)
+                .setLinkDownstreamBandwidthKbps(dnKbps);
         if (isWifi) {
             ncb.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
             WifiInfo.Builder wb = new WifiInfo.Builder()
@@ -206,7 +216,30 @@ public final class HybrisDroidNet {
             if (!info.bssid.isEmpty()) {
                 wb.setBssid(info.bssid);
             }
-            ncb.setTransportInfo(wb.build());
+            int linkSpeed = info.txMbps > 0 ? info.txMbps : info.rxMbps;
+            if (linkSpeed > 0) {
+                wb.setCurrentSecurityType(WifiInfo.SECURITY_TYPE_PSK);
+            }
+            WifiInfo wi = wb.build();
+            try {
+                if (info.freq > 0) {
+                    wi.getClass().getMethod("setFrequency", int.class).invoke(wi, info.freq);
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Method mSup = wi.getClass().getMethod("setSupplicantState", SupplicantState.class);
+                mSup.invoke(wi, SupplicantState.COMPLETED);
+            } catch (Throwable ignored) {}
+            try {
+                if (linkSpeed > 0) {
+                    wi.getClass().getMethod("setLinkSpeed", int.class).invoke(wi, linkSpeed);
+                    wi.getClass().getMethod("setTxLinkSpeedMbps", int.class).invoke(wi,
+                            info.txMbps > 0 ? info.txMbps : linkSpeed);
+                    wi.getClass().getMethod("setRxLinkSpeedMbps", int.class).invoke(wi,
+                            info.rxMbps > 0 ? info.rxMbps : linkSpeed);
+                }
+            } catch (Throwable ignored) {}
+            ncb.setTransportInfo(wi);
             ncb.setSignalStrength(info.rssi);
         }
 

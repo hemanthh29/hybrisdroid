@@ -48,6 +48,42 @@ def _run_wpa(iface: str, *args: str) -> str:
         return ""
 
 
+def read_iw_link(iface: str) -> dict:
+    """Read live freq, signal (dBm), and TX/RX bitrate (Mbps) via iw."""
+    iw_bin = "/usr/sbin/iw" if os.path.exists("/usr/sbin/iw") else "iw"
+    try:
+        raw = subprocess.check_output(
+            [iw_bin, "dev", iface, "link"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    except Exception:
+        return {}
+    out: dict[str, int] = {}
+    for line in raw.splitlines():
+        s = line.strip()
+        if s.startswith("freq:"):
+            try:
+                out["freq"] = int(float(s.split()[1]))
+            except (IndexError, ValueError):
+                pass
+        elif s.startswith("signal:"):
+            try:
+                out["rssi"] = int(float(s.split()[1]))
+            except (IndexError, ValueError):
+                pass
+        elif s.startswith("tx bitrate:"):
+            try:
+                out["tx_mbps"] = int(round(float(s.split()[2])))
+            except (IndexError, ValueError):
+                pass
+        elif s.startswith("rx bitrate:"):
+            try:
+                out["rx_mbps"] = int(round(float(s.split()[2])))
+            except (IndexError, ValueError):
+                pass
+    return out
+
+
 def read_status(iface: str) -> dict:
     raw = _run_wpa(iface, "status")
     info: dict[str, str | int] = {}
@@ -62,6 +98,10 @@ def read_status(iface: str) -> dict:
                 info["freq"] = int(v.strip())
             except ValueError:
                 pass
+    iw = read_iw_link(iface)
+    for k, v in iw.items():
+        if k not in info or k in ("rssi", "tx_mbps", "rx_mbps"):
+            info[k] = v
     return info
 
 
