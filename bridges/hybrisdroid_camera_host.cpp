@@ -1,29 +1,32 @@
 /*
- * HybrisDroid Host Camera2 Proxy Daemon — Step 1 (AppSupport-style)
+ * HybrisDroid Host Camera2 Proxy Daemon — Step 3 (Full ICameraDeviceSession)
  *
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Connects directly to Sailfish OS's always-on host
  * android.hardware.camera.provider@2.4::ICameraProvider/legacy/0 over
  * /dev/hwbinder (ZERO provider stop/restart, ZERO /dev/video* exposure in
- * the container!) and exports camera enumeration & metadata over a private
- * Unix socket for the container-side ICameraProvider proxy.
- *
- * Usage:
- *   hybrisdroid-camera-host --probe              # enumerate host cameras & exit
- *   hybrisdroid-camera-host <unix_socket_path>   # serve proxy socket
+ * the container!) and forwards enumeration, metadata, torch, and full
+ * Camera2 capture sessions + zero-copy dma-buf/fence FDs via SCM_RIGHTS.
  */
 
 #define LOG_TAG "hybrisdroid-camera-host"
 
+#include "hybrisdroid_camera_proto.h"
+
 #include <android/hardware/camera/common/1.0/types.h>
 #include <android/hardware/camera/device/3.2/ICameraDevice.h>
+#include <android/hardware/camera/device/3.2/ICameraDeviceCallback.h>
+#include <android/hardware/camera/device/3.2/ICameraDeviceSession.h>
 #include <android/hardware/camera/provider/2.4/ICameraProvider.h>
+#include <cutils/native_handle.h>
 #include <hidl/HidlSupport.h>
+#include <hidl/HidlTransportSupport.h>
 #include <hidl/Status.h>
 #include <log/log.h>
 
 #include <errno.h>
+#include <mutex>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,62 +42,131 @@
 namespace {
 
 using ::android::sp;
+using ::android::hardware::hidl_handle;
 using ::android::hardware::hidl_string;
 using ::android::hardware::hidl_vec;
 using ::android::hardware::Return;
+using ::android::hardware::Void;
 using ::android::hardware::camera::common::V1_0::CameraResourceCost;
 using ::android::hardware::camera::common::V1_0::Status;
 using ::android::hardware::camera::common::V1_0::TorchMode;
+using ::android::hardware::camera::device::V3_2::BufferStatus;
 using ::android::hardware::camera::device::V3_2::CameraMetadata;
+using ::android::hardware::camera::device::V3_2::CaptureRequest;
+using ::android::hardware::camera::device::V3_2::CaptureResult;
+using ::android::hardware::camera::device::V3_2::ErrorCode;
+using ::android::hardware::camera::device::V3_2::HalStreamConfiguration;
 using ::android::hardware::camera::device::V3_2::ICameraDevice;
+using ::android::hardware::camera::device::V3_2::ICameraDeviceCallback;
+using ::android::hardware::camera::device::V3_2::ICameraDeviceSession;
+using ::android::hardware::camera::device::V3_2::MsgType;
+using ::android::hardware::camera::device::V3_2::NotifyMsg;
+using ::android::hardware::camera::device::V3_2::RequestTemplate;
+using ::android::hardware::camera::device::V3_2::Stream;
+using ::android::hardware::camera::device::V3_2::StreamBuffer;
+using ::android::hardware::camera::device::V3_2::StreamConfiguration;
+using ::android::hardware::camera::device::V3_2::StreamConfigurationMode;
+using ::android::hardware::camera::device::V3_2::StreamRotation;
+using ::android::hardware::camera::device::V3_2::StreamType;
 using ::android::hardware::camera::provider::V2_4::ICameraProvider;
-
-enum ProxyCmd : uint32_t {
-    CMD_PING = 1,
-    CMD_LIST_CAMERAS = 2,
-    CMD_GET_CHARS = 3,
-    CMD_GET_RESOURCE_COST = 4,
-    CMD_SET_TORCH = 5,
-};
-
-struct MsgHdr {
-    uint32_t op;
-    uint32_t len;
-};
+using ::android::hardware::graphics::common::V1_0::Dataspace;
+using ::android::hardware::graphics::common::V1_0::PixelFormat;
 
 static volatile sig_atomic_t g_running = 1;
 static void on_sig(int) { g_running = 0; }
 
-bool write_all(int fd, const void* buf, size_t len) {
-    const uint8_t* p = static_cast<const uint8_t*>(buf);
-    size_t sent = 0;
-    while (sent < len) {
-        ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
-        if (n > 0) sent += static_cast<size_t>(n);
-        else if (n < 0 && errno == EINTR) continue;
-        else return false;
+static std::mutex g_cb_mu;
+static int g_cb_fd = -1;
+
+static void close_fds(const std::vector<int>& fds) {
+    for (int f : fds) {
+        if (f >= 0) close(f);
     }
-    return true;
 }
 
-bool read_all(int fd, void* buf, size_t len) {
-    uint8_t* p = static_cast<uint8_t*>(buf);
-    size_t got = 0;
-    while (got < len) {
-        ssize_t n = recv(fd, p + got, len - got, 0);
-        if (n > 0) got += static_cast<size_t>(n);
-        else if (n < 0 && errno == EINTR) continue;
-        else return false;
+static native_handle_t* make_native_handle(const std::vector<int>& fds, size_t fd_off,
+                                           uint32_t nfds, const std::vector<int32_t>& ints) {
+    native_handle_t* h = native_handle_create(static_cast<int>(nfds), static_cast<int>(ints.size()));
+    if (!h) return nullptr;
+    for (uint32_t i = 0; i < nfds; i++) {
+        h->data[i] = fds[fd_off + i];
     }
-    return true;
+    for (size_t i = 0; i < ints.size(); i++) {
+        h->data[nfds + i] = ints[i];
+    }
+    return h;
 }
 
-bool send_reply(int fd, uint32_t status, const void* payload, uint32_t len) {
-    MsgHdr h{status, len};
-    if (!write_all(fd, &h, sizeof(h))) return false;
-    if (len > 0 && !write_all(fd, payload, len)) return false;
-    return true;
-}
+class HostCbBridge : public ICameraDeviceCallback {
+public:
+    Return<void> processCaptureResult(const hidl_vec<CaptureResult>& results) override {
+        hdcam::BufWriter w;
+        std::vector<int> fds;
+        w.u32(static_cast<uint32_t>(results.size()));
+        for (size_t i = 0; i < results.size(); i++) {
+            const auto& r = results[i];
+            w.u32(r.frameNumber);
+            w.u32(r.fmqResultSize);
+            w.bytes(r.result.data(), r.result.size());
+            w.u32(r.partialResult);
+            w.u32(static_cast<uint32_t>(r.outputBuffers.size()));
+            for (size_t j = 0; j < r.outputBuffers.size(); j++) {
+                const auto& b = r.outputBuffers[j];
+                w.i32(b.streamId);
+                w.u64(b.bufferId);
+                w.u32(static_cast<uint32_t>(b.status));
+                int rfd = (b.releaseFence.getNativeHandle() &&
+                           b.releaseFence.getNativeHandle()->numFds > 0)
+                              ? b.releaseFence.getNativeHandle()->data[0]
+                              : -1;
+                if (rfd >= 0 && fds.size() < hdcam::kMaxMsgFds) {
+                    w.u8(1);
+                    fds.push_back(rfd);
+                } else {
+                    w.u8(0);
+                }
+            }
+            // Input buffer metadata (rarely used for standard preview/photo)
+            w.i32(r.inputBuffer.streamId);
+            w.u64(r.inputBuffer.bufferId);
+            w.u32(static_cast<uint32_t>(r.inputBuffer.status));
+        }
+        std::lock_guard<std::mutex> lk(g_cb_mu);
+        if (g_cb_fd >= 0) {
+            if (!hdcam::send_msg_fds(g_cb_fd, hdcam::CB_CAPTURE_RESULT, w.ptr(), w.size(),
+                                     fds.data(), fds.size())) {
+                close(g_cb_fd);
+                g_cb_fd = -1;
+            }
+        }
+        return Void();
+    }
+
+    Return<void> notify(const hidl_vec<NotifyMsg>& msgs) override {
+        hdcam::BufWriter w;
+        w.u32(static_cast<uint32_t>(msgs.size()));
+        for (size_t i = 0; i < msgs.size(); i++) {
+            const auto& m = msgs[i];
+            w.u32(static_cast<uint32_t>(m.type));
+            if (m.type == MsgType::ERROR) {
+                w.u32(m.msg.error.frameNumber);
+                w.i32(m.msg.error.errorStreamId);
+                w.u32(static_cast<uint32_t>(m.msg.error.errorCode));
+            } else {
+                w.u32(m.msg.shutter.frameNumber);
+                w.u64(m.msg.shutter.timestamp);
+            }
+        }
+        std::lock_guard<std::mutex> lk(g_cb_mu);
+        if (g_cb_fd >= 0) {
+            if (!hdcam::send_msg_fds(g_cb_fd, hdcam::CB_NOTIFY, w.ptr(), w.size(), nullptr, 0)) {
+                close(g_cb_fd);
+                g_cb_fd = -1;
+            }
+        }
+        return Void();
+    }
+};
 
 sp<ICameraProvider> connect_host_provider() {
     return ICameraProvider::getService("legacy/0");
@@ -158,42 +230,54 @@ int run_probe() {
     return 0;
 }
 
-void handle_client(int fd, const sp<ICameraProvider>& prov) {
-    while (g_running) {
-        MsgHdr h{};
-        if (!read_all(fd, &h, sizeof(h))) break;
-        if (h.len > (4U * 1024U * 1024U)) break;
+int bind_unix_server(const char* path) {
+    unlink(path);
+    int srv = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (srv < 0) return -1;
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    if (bind(srv, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+        close(srv);
+        return -1;
+    }
+    chmod(path, 0660);
+    if (listen(srv, 4) != 0) {
+        close(srv);
+        return -1;
+    }
+    return srv;
+}
 
-        std::vector<uint8_t> req(h.len);
-        if (h.len > 0 && !read_all(fd, req.data(), h.len)) break;
+void handle_client(int fd, const sp<ICameraProvider>& prov, const std::string& cb_sock_path) {
+    sp<ICameraDeviceSession> session;
+    sp<HostCbBridge> host_cb = new HostCbBridge();
+
+    while (g_running) {
+        hdcam::MsgHdr h{};
+        std::vector<uint8_t> req;
+        std::vector<int> fds;
+        if (!hdcam::recv_msg_fds(fd, &h, &req, &fds)) break;
 
         switch (h.op) {
-            case CMD_PING: {
-                send_reply(fd, static_cast<uint32_t>(Status::OK), nullptr, 0);
+            case hdcam::CMD_PING:
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::OK), nullptr, 0, nullptr, 0);
                 break;
-            }
-            case CMD_LIST_CAMERAS: {
+
+            case hdcam::CMD_LIST_CAMERAS: {
                 auto ids = get_camera_ids(prov);
-                std::vector<uint8_t> out;
-                uint32_t count = static_cast<uint32_t>(ids.size());
-                out.resize(sizeof(uint32_t));
-                memcpy(out.data(), &count, sizeof(uint32_t));
-                for (const auto& id : ids) {
-                    uint32_t slen = static_cast<uint32_t>(id.size());
-                    size_t off = out.size();
-                    out.resize(off + sizeof(uint32_t) + slen);
-                    memcpy(out.data() + off, &slen, sizeof(uint32_t));
-                    memcpy(out.data() + off + sizeof(uint32_t), id.data(), slen);
-                }
-                send_reply(fd, static_cast<uint32_t>(Status::OK), out.data(),
-                           static_cast<uint32_t>(out.size()));
+                hdcam::BufWriter w;
+                w.u32(static_cast<uint32_t>(ids.size()));
+                for (const auto& id : ids) w.bytes(id.data(), id.size());
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::OK), w.ptr(), w.size(), nullptr, 0);
                 break;
             }
-            case CMD_GET_CHARS: {
+
+            case hdcam::CMD_GET_CHARS: {
                 std::string name(reinterpret_cast<const char*>(req.data()), req.size());
                 sp<ICameraDevice> dev = get_device_v3(prov, name);
                 if (dev == nullptr) {
-                    send_reply(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0);
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0, nullptr, 0);
                     break;
                 }
                 Status c_st = Status::INTERNAL_ERROR;
@@ -204,15 +288,16 @@ void handle_client(int fd, const sp<ICameraProvider>& prov) {
                         blob.assign(meta.data(), meta.data() + meta.size());
                     }
                 });
-                send_reply(fd, static_cast<uint32_t>(c_st), blob.data(),
-                           static_cast<uint32_t>(blob.size()));
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(c_st), blob.data(),
+                                    static_cast<uint32_t>(blob.size()), nullptr, 0);
                 break;
             }
-            case CMD_GET_RESOURCE_COST: {
+
+            case hdcam::CMD_GET_RESOURCE_COST: {
                 std::string name(reinterpret_cast<const char*>(req.data()), req.size());
                 sp<ICameraDevice> dev = get_device_v3(prov, name);
                 if (dev == nullptr) {
-                    send_reply(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0);
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0, nullptr, 0);
                     break;
                 }
                 Status r_st = Status::INTERNAL_ERROR;
@@ -221,30 +306,249 @@ void handle_client(int fd, const sp<ICameraProvider>& prov) {
                     r_st = st;
                     cost = rc.resourceCost;
                 });
-                send_reply(fd, static_cast<uint32_t>(r_st), &cost, sizeof(cost));
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(r_st), &cost, sizeof(cost), nullptr, 0);
                 break;
             }
-            case CMD_SET_TORCH: {
+
+            case hdcam::CMD_SET_TORCH: {
                 if (req.size() < 2) {
-                    send_reply(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0);
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0, nullptr, 0);
                     break;
                 }
                 TorchMode mode = req[0] ? TorchMode::ON : TorchMode::OFF;
                 std::string name(reinterpret_cast<const char*>(req.data() + 1), req.size() - 1);
                 sp<ICameraDevice> dev = get_device_v3(prov, name);
                 if (dev == nullptr) {
-                    send_reply(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0);
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0, nullptr, 0);
                     break;
                 }
                 Return<Status> ret = dev->setTorchMode(mode);
                 Status st = ret.isOk() ? static_cast<Status>(ret) : Status::INTERNAL_ERROR;
-                send_reply(fd, static_cast<uint32_t>(st), nullptr, 0);
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(st), nullptr, 0, nullptr, 0);
                 break;
             }
+
+            case hdcam::CMD_OPEN: {
+                std::string name(reinterpret_cast<const char*>(req.data()), req.size());
+                if (session != nullptr) {
+                    session->close();
+                    session = nullptr;
+                }
+                // Connect callback socket to container proxy
+                {
+                    std::lock_guard<std::mutex> lk(g_cb_mu);
+                    if (g_cb_fd >= 0) {
+                        close(g_cb_fd);
+                        g_cb_fd = -1;
+                    }
+                    int cbfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                    if (cbfd >= 0) {
+                        struct sockaddr_un cbaddr{};
+                        cbaddr.sun_family = AF_UNIX;
+                        strncpy(cbaddr.sun_path, cb_sock_path.c_str(), sizeof(cbaddr.sun_path) - 1);
+                        if (connect(cbfd, reinterpret_cast<struct sockaddr*>(&cbaddr), sizeof(cbaddr)) == 0) {
+                            g_cb_fd = cbfd;
+                        } else {
+                            close(cbfd);
+                        }
+                    }
+                }
+                sp<ICameraDevice> dev = get_device_v3(prov, name);
+                if (dev == nullptr) {
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0, nullptr, 0);
+                    break;
+                }
+                Status open_st = Status::INTERNAL_ERROR;
+                dev->open(host_cb, [&](Status st, const sp<ICameraDeviceSession>& s) {
+                    open_st = st;
+                    if (st == Status::OK) session = s;
+                });
+                fprintf(stderr, "hybrisdroid-camera-host: open(%s) -> status=%u\n",
+                        name.c_str(), static_cast<uint32_t>(open_st));
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(open_st), nullptr, 0, nullptr, 0);
+                break;
+            }
+
+            case hdcam::CMD_CONSTRUCT_DEFAULT_REQ: {
+                if (!session || req.size() < 4) {
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::CAMERA_DISCONNECTED), nullptr, 0, nullptr, 0);
+                    break;
+                }
+                uint32_t tmpl = 0;
+                memcpy(&tmpl, req.data(), 4);
+                Status st_out = Status::INTERNAL_ERROR;
+                std::vector<uint8_t> blob;
+                session->constructDefaultRequestSettings(
+                    static_cast<RequestTemplate>(tmpl),
+                    [&](Status st, const CameraMetadata& meta) {
+                        st_out = st;
+                        if (st == Status::OK && meta.size() > 0) {
+                            blob.assign(meta.data(), meta.data() + meta.size());
+                        }
+                    });
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(st_out), blob.data(),
+                                    static_cast<uint32_t>(blob.size()), nullptr, 0);
+                break;
+            }
+
+            case hdcam::CMD_CONFIGURE_STREAMS: {
+                if (!session) {
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::CAMERA_DISCONNECTED), nullptr, 0, nullptr, 0);
+                    break;
+                }
+                hdcam::BufReader r(req.data(), req.size());
+                uint32_t nstreams = r.u32();
+                uint32_t opmode = r.u32();
+                StreamConfiguration cfg{};
+                cfg.operationMode = static_cast<StreamConfigurationMode>(opmode);
+                cfg.streams.resize(nstreams);
+                for (uint32_t i = 0; i < nstreams && r.ok(); i++) {
+                    auto& s = cfg.streams[i];
+                    s.id = r.i32();
+                    s.streamType = static_cast<StreamType>(r.u32());
+                    s.width = r.u32();
+                    s.height = r.u32();
+                    s.format = static_cast<PixelFormat>(r.u32());
+                    s.usage = r.u64();
+                    s.dataSpace = static_cast<int32_t>(r.u32());
+                    s.rotation = static_cast<StreamRotation>(r.u32());
+                }
+                if (!r.ok()) {
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::ILLEGAL_ARGUMENT), nullptr, 0, nullptr, 0);
+                    break;
+                }
+                Status st_out = Status::INTERNAL_ERROR;
+                hdcam::BufWriter w;
+                session->configureStreams(
+                    cfg, [&](Status st, const HalStreamConfiguration& hcfg) {
+                        st_out = st;
+                        w.u32(static_cast<uint32_t>(hcfg.streams.size()));
+                        for (size_t i = 0; i < hcfg.streams.size(); i++) {
+                            const auto& hs = hcfg.streams[i];
+                            w.i32(hs.id);
+                            w.u32(static_cast<uint32_t>(hs.overrideFormat));
+                            w.u64(hs.producerUsage);
+                            w.u64(hs.consumerUsage);
+                            w.u32(hs.maxBuffers);
+                        }
+                    });
+                fprintf(stderr, "hybrisdroid-camera-host: configureStreams(%u) -> status=%u\n",
+                        nstreams, static_cast<uint32_t>(st_out));
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(st_out), w.ptr(), w.size(), nullptr, 0);
+                break;
+            }
+
+            case hdcam::CMD_PROCESS_CAPTURE_REQ: {
+                if (!session) {
+                    close_fds(fds);
+                    hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::CAMERA_DISCONNECTED), nullptr, 0, nullptr, 0);
+                    break;
+                }
+                hdcam::BufReader r(req.data(), req.size());
+                uint32_t nreq = r.u32();
+                size_t fd_idx = 0;
+                std::vector<native_handle_t*> alloc_handles;
+                hidl_vec<CaptureRequest> creqs;
+                creqs.resize(nreq);
+                for (uint32_t i = 0; i < nreq && r.ok(); i++) {
+                    auto& cr = creqs[i];
+                    cr.frameNumber = r.u32();
+                    cr.fmqSettingsSize = 0;
+                    std::vector<uint8_t> settings;
+                    r.read_bytes(&settings);
+                    if (!settings.empty()) cr.settings = settings;
+                    uint32_t nbufs = r.u32();
+                    cr.outputBuffers.resize(nbufs);
+                    for (uint32_t j = 0; j < nbufs && r.ok(); j++) {
+                        auto& b = cr.outputBuffers[j];
+                        b.streamId = r.i32();
+                        b.bufferId = r.u64();
+                        b.status = static_cast<BufferStatus>(r.u32());
+                        uint32_t bnfds = r.u32();
+                        uint32_t bnints = r.u32();
+                        std::vector<int32_t> ints(bnints);
+                        for (uint32_t k = 0; k < bnints; k++) ints[k] = r.i32();
+                        if (bnfds > 0 || bnints > 0) {
+                            if (fd_idx + bnfds > fds.size()) { r = hdcam::BufReader(nullptr, 0); break; }
+                            native_handle_t* nh = make_native_handle(fds, fd_idx, bnfds, ints);
+                            fd_idx += bnfds;
+                            if (nh) {
+                                alloc_handles.push_back(nh);
+                                b.buffer.setTo(nh, false);
+                            }
+                        }
+                        uint8_t has_acq = r.u8();
+                        if (has_acq && fd_idx < fds.size()) {
+                            std::vector<int32_t> empty;
+                            native_handle_t* ah = make_native_handle(fds, fd_idx, 1, empty);
+                            fd_idx += 1;
+                            if (ah) {
+                                alloc_handles.push_back(ah);
+                                b.acquireFence.setTo(ah, false);
+                            }
+                        }
+                    }
+                }
+                Status st_out = Status::INTERNAL_ERROR;
+                uint32_t processed = 0;
+                if (r.ok()) {
+                    hidl_vec<android::hardware::camera::device::V3_2::BufferCache> empty_caches;
+                    session->processCaptureRequest(
+                        creqs, empty_caches,
+                        [&](Status st, uint32_t num) {
+                            st_out = st;
+                            processed = num;
+                        });
+                }
+                for (native_handle_t* nh : alloc_handles) native_handle_delete(nh);
+                close_fds(fds);
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(st_out), &processed, sizeof(processed), nullptr, 0);
+                break;
+            }
+
+            case hdcam::CMD_FLUSH: {
+                Status st = Status::CAMERA_DISCONNECTED;
+                if (session) {
+                    Return<Status> ret = session->flush();
+                    st = ret.isOk() ? static_cast<Status>(ret) : Status::INTERNAL_ERROR;
+                }
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(st), nullptr, 0, nullptr, 0);
+                break;
+            }
+
+            case hdcam::CMD_CLOSE: {
+                if (session) {
+                    session->close();
+                    session = nullptr;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(g_cb_mu);
+                    if (g_cb_fd >= 0) {
+                        close(g_cb_fd);
+                        g_cb_fd = -1;
+                    }
+                }
+                fprintf(stderr, "hybrisdroid-camera-host: session closed (returned to Sailfish)\n");
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::OK), nullptr, 0, nullptr, 0);
+                break;
+            }
+
             default:
-                send_reply(fd, static_cast<uint32_t>(Status::METHOD_NOT_SUPPORTED), nullptr, 0);
+                close_fds(fds);
+                hdcam::send_msg_fds(fd, static_cast<uint32_t>(Status::METHOD_NOT_SUPPORTED), nullptr, 0, nullptr, 0);
                 break;
         }
+        close_fds(fds);
+    }
+
+    if (session) {
+        session->close();
+        session = nullptr;
+    }
+    std::lock_guard<std::mutex> lk(g_cb_mu);
+    if (g_cb_fd >= 0) {
+        close(g_cb_fd);
+        g_cb_fd = -1;
     }
 }
 
@@ -263,6 +567,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    ::android::hardware::configureRpcThreadpool(4, false);
     sp<ICameraProvider> prov = connect_host_provider();
     if (prov == nullptr) {
         fprintf(stderr, "ERROR: host ICameraProvider/legacy/0 not found\n");
@@ -270,36 +575,22 @@ int main(int argc, char** argv) {
     }
 
     const char* sock_path = argv[1];
-    unlink(sock_path);
-    int srv = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    std::string cb_sock_path = std::string(sock_path) + ".cb";
+    int srv = bind_unix_server(sock_path);
     if (srv < 0) {
-        perror("socket");
-        return 1;
-    }
-    struct sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
-    if (bind(srv, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
-        perror("bind");
-        close(srv);
-        return 1;
-    }
-    chmod(sock_path, 0660);
-    if (listen(srv, 4) != 0) {
-        perror("listen");
-        close(srv);
+        perror("bind_unix_server");
         return 1;
     }
 
-    fprintf(stderr, "hybrisdroid-camera-host: listening on %s (cameras=%zu)\n",
-            sock_path, get_camera_ids(prov).size());
+    fprintf(stderr, "hybrisdroid-camera-host: listening on %s (cameras=%zu, cb=%s)\n",
+            sock_path, get_camera_ids(prov).size(), cb_sock_path.c_str());
     while (g_running) {
         int cfd = accept(srv, nullptr, nullptr);
         if (cfd < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        handle_client(cfd, prov);
+        handle_client(cfd, prov, cb_sock_path);
         close(cfd);
     }
 
