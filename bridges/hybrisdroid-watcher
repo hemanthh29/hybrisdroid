@@ -130,6 +130,7 @@ def launch_server(stop_event: threading.Event) -> None:
             time.sleep(0.20)
             subprocess.run([WM_BIN, "raise", pkg, pkg], check=False)
             active_app_state["pkg"] = pkg
+            active_app_state["parked"] = False
 
 
 def ime_watcher(stop_event: threading.Event) -> None:
@@ -374,11 +375,11 @@ def main() -> int:
         assert proc.stdout is not None
         for line in proc.stdout:
             if HOME_RE.search(line):
-                if time.monotonic() < park_until:
-                    # Expected HOME transition from parking the minimized app in Recents:
-                    # keep the Sailfish card open (do NOT close it).
+                if active_app_state.get("parked") or time.monotonic() < park_until:
+                    # Expected HOME transition while already parked in Recents (or during
+                    # screen lock/unlock wakeups): keep all Sailfish cards open!
                     park_until = 0.0
-                    print("hybrisdroid-watcher: parked minimized app on HomeActivity (card kept open)", flush=True)
+                    print("hybrisdroid-watcher: parked HOME event ignored (cards kept open)", flush=True)
                     continue
                 pkg_to_close = active_app_state.get("pkg", "")
                 print(f"hybrisdroid-watcher: Android HOME -> closing active card ({pkg_to_close or 'none'}) to return to Sailfish", flush=True)
@@ -405,7 +406,8 @@ def main() -> int:
                         # 2. Park Android on headless HomeActivity so the app officially runs
                         #    onPause() -> onStop() (pauses Reels/video/audio & frees decode CPU,
                         #    while true background ForegroundService media & calls keep running).
-                        park_until = time.monotonic() + 1.5
+                        park_until = time.monotonic() + 2.0
+                        active_app_state["parked"] = True
                         subprocess.run(
                             LXC + ["/system/bin/am", "start", "-a", "android.intent.action.MAIN",
                                    "-c", "android.intent.category.HOME"],
@@ -419,6 +421,8 @@ def main() -> int:
             if mf:
                 pkg = mf.group(1)
                 if PKG_RE.match(pkg):
+                    park_until = 0.0
+                    active_app_state["parked"] = False
                     active_app_state["pkg"] = pkg
                     last_pkg = pkg
                     try:
@@ -501,6 +505,7 @@ def main() -> int:
                 continue
             last_pkg = pkg
             active_app_state["pkg"] = pkg
+            active_app_state["parked"] = False
             subprocess.run([WM_BIN, "window", pkg, pkg], check=False)
     except KeyboardInterrupt:
         pass
