@@ -30,7 +30,7 @@ CMP_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$")
 NO_FORCE_STOP = {"com.android.settings", "com.android.systemui"}
 
 
-STD_TASK_RE = re.compile(r"\* Task\{[^}]*#(\d+)\s+type=standard\s+A=[^}]*\b([a-zA-Z0-9._-]+)")
+STD_TASK_RE = re.compile(r"\* Task\{[^}]*#(\d+)\s+type=standard\s+A=\d+:([a-zA-Z0-9._-]+)")
 
 
 def remove_standard_tasks(pkg: str) -> int:

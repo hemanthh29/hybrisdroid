@@ -64,7 +64,7 @@ def main() -> int:
             LXC + ["/system/bin/dumpsys", "activity", "activities"],
             text=True, stderr=subprocess.DEVNULL, timeout=3,
         )
-        m = re.search(rf"\* Task\{{[^}}]*#(\d+)\s+type=standard\s+A=[^}}]*\b{re.escape(pkg)}\b", top)
+        m = re.search(rf"\* Task\{{[^}}]*#(\d+)\s+type=standard\s+A=\d+:{re.escape(pkg)}\b", top)
         if m:
             task_id = m.group(1)
     except Exception:
