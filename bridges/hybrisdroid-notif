@@ -196,7 +196,9 @@ def send_sailfish_notification(
         body,
         dbus.Array(actions, signature="s"),
         dbus.Dictionary(hints, signature="sv"),
-        dbus.Int32(15000 if is_call else 5000),
+        # 0 = never expire (stay in Sailfish Events & lockscreen until dismissed/opened;
+        # Lipstick automatically hides the popup preview banner after a few seconds).
+        dbus.Int32(15000 if is_call else 0),
     )
     if pkg:
         with _notif_lock:
