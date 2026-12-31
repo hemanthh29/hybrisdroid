@@ -408,19 +408,27 @@ def _voip_bridge_incoming(pkg: str, app_label: str, caller: str,
         return False
 
 
-def _voip_bridge_ended(android_id: str) -> None:
+def _voip_bridge_ended(android_id: str, pkg: str = "") -> None:
     try:
         os.environ["DBUS_SESSION_BUS_ADDRESS"] = SESSION_BUS
         bus = dbus.SessionBus()
         obj = bus.get_object("org.hybrisdroid.VoipBridge", "/org/hybrisdroid/VoipBridge")
         iface = dbus.Interface(obj, "org.hybrisdroid.VoipBridge")
-        iface.CallEnded(android_id)
+        if pkg:
+            iface.CallEndedForPkg(android_id, pkg)
+        else:
+            iface.CallEnded(android_id)
     except Exception:
         pass
 
 
 def _handle_post_json(data: dict) -> None:
     pkg = str(data.get("pkg", ""))
+    if data.get("ev") == "removed" and data.get("is_call"):
+        rid = str(data.get("id", ""))
+        print(f"hybrisdroid-notif: CALL REMOVED -> pkg={pkg} id={rid}", flush=True)
+        _voip_bridge_ended(rid, pkg)
+        return
     title = str(data.get("title", "")).strip()
     text = str(data.get("text", "")).strip()
     when = str(data.get("when", ""))

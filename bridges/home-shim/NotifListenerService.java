@@ -360,6 +360,21 @@ public class NotifListenerService extends NotificationListenerService {
         String id = KEY_TO_ID.remove(sbn.getKey());
         if (id != null) {
             ID_TO_INTENT.remove(id);
+            Notification n = sbn.getNotification();
+            boolean isCall = n != null && Notification.CATEGORY_CALL.equals(n.category);
+            if (isCall) {
+                try {
+                    JSONObject obj = new JSONObject();
+                    obj.put("ev", "removed");
+                    obj.put("id", id);
+                    obj.put("pkg", sbn.getPackageName() != null ? sbn.getPackageName() : "");
+                    obj.put("is_call", true);
+                    sendPrivateNotif(obj.toString());
+                    Log.i(TAG, "CALL_REMOVED id=" + id + " pkg=" + sbn.getPackageName());
+                } catch (Throwable t) {
+                    Log.w(TAG, "CALL_REMOVED err: " + t.getMessage());
+                }
+            }
         }
     }
 }

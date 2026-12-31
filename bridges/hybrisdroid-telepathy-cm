@@ -465,8 +465,13 @@ class VoipConnection(dbus.service.Object):
         print(f"hybrisdroid-telepathy-cm: incoming Call1 pkg={pkg} video={is_video} path={chan_path}", flush=True)
         return chan_path
 
-    def end_call(self, android_id: str) -> bool:
+    def end_call(self, android_id: str, pkg: str = "") -> bool:
         ch = self.channels.get(android_id)
+        if not ch and pkg:
+            for existing in list(self.channels.values()):
+                if existing.pkg == pkg and not existing.closed:
+                    ch = existing
+                    break
         if not ch:
             return False
         ch.close_internal(REASON_USER_REQUESTED, dbus.UInt32(0), "ended")
@@ -581,6 +586,12 @@ class VoipBridgeService(dbus.service.Object):
         if self.cm.conn is None:
             return False
         return self.cm.conn.end_call(str(android_id))
+
+    @dbus.service.method(BRIDGE_BUS, in_signature="ss", out_signature="b")
+    def CallEndedForPkg(self, android_id, pkg):
+        if self.cm.conn is None:
+            return False
+        return self.cm.conn.end_call(str(android_id), str(pkg))
 
     @dbus.service.method(BRIDGE_BUS, in_signature="", out_signature="s")
     def Status(self):
