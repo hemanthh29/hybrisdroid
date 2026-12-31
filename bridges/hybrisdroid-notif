@@ -293,6 +293,7 @@ def _poll_loop() -> None:
 
 _seen_notifs: list[str] = []
 _seen_set: set[str] = set()
+_last_call_raise: dict[str, float] = {}
 _seen_lock = threading.Lock()
 NOTIF_APP_DIR = "/home/.hybrisdroid/data/data/org.hybrisdroid.home"
 NOTIF_SOCK_PATH = f"{NOTIF_APP_DIR}/files/notif.sock"
@@ -368,6 +369,19 @@ def _handle_post_json(data: dict) -> None:
         f"banner={not suppress_banner}",
         flush=True,
     )
+    # For full-screen incoming calls (has_intent + is_call), wake & raise the
+    # native call UI directly without posting a duplicate Sailfish banner on top.
+    # Debounce per package (10s) since apps re-post CALL_SEEN updates while ringing.
+    if is_call and android_id:
+        now = time.monotonic()
+        with _seen_lock:
+            prev = _last_call_raise.get(pkg, 0.0)
+            if now - prev < 10.0:
+                return
+            _last_call_raise[pkg] = now
+        print(f"hybrisdroid-notif: INCOMING CALL -> waking & raising {pkg} (no duplicate banner)", flush=True)
+        _trigger_open_intent(pkg, android_id, raise_card=True)
+        return
     try:
         send_sailfish_notification(
             app_label, title or app_label, text,
@@ -377,10 +391,6 @@ def _handle_post_json(data: dict) -> None:
         )
     except Exception as exc:
         print(f"hybrisdroid-notif: notify err: {exc}", flush=True)
-    # Auto-wake and bring incoming VoIP call UI straight to foreground
-    if is_call and android_id:
-        print(f"hybrisdroid-notif: INCOMING CALL -> waking & raising {pkg}", flush=True)
-        _trigger_open_intent(pkg, android_id, raise_card=True)
 
 
 def _private_socket_loop() -> None:
