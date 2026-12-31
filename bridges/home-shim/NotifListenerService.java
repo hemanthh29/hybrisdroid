@@ -2,6 +2,7 @@ package org.hybrisdroid.home;
 
 import android.app.ActivityOptions;
 import android.app.Notification;
+import android.app.Person;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
@@ -281,6 +282,17 @@ public class NotifListenerService extends NotificationListenerService {
 
         Bundle extras = n.extras;
         CharSequence titleCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TITLE) : null;
+        if (isCall && extras != null) {
+            try {
+                Object obj = extras.getParcelable(Notification.EXTRA_CALL_PERSON);
+                if (obj instanceof Person) {
+                    CharSequence pn = ((Person) obj).getName();
+                    if (pn != null && pn.toString().trim().length() > 0) {
+                        titleCs = pn;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
         CharSequence textCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TEXT) : null;
         if (textCs == null && extras != null) {
             textCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
