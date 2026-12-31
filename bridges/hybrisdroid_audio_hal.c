@@ -39,6 +39,7 @@
 struct hd_audio_device {
     struct audio_hw_device dev;
     bool mic_mute;
+    audio_mode_t mode;
 };
 
 struct hd_stream_in {
@@ -170,11 +171,19 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
     pthread_mutex_lock(&out->lock);
     int fd = ensure_connected(out);
     if (fd >= 0) {
+        /* When Android enters AUDIO_MODE_RINGTONE (before NotificationManager
+         * even posts the call notification), Sailfish voicecall-ui owns the
+         * ringtone — send silence at 0.0 ms so no app can double-ring. */
+        static const uint8_t zero_buf[4096] = {0};
+        const bool ring_mute = (out->dev && out->dev->mode == AUDIO_MODE_RINGTONE);
         const uint8_t* p = (const uint8_t*)buffer;
         size_t sent = 0;
         int retries = 0;
         while (sent < bytes) {
-            ssize_t n = send(fd, p + sent, bytes - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+            const uint8_t* src = ring_mute ? zero_buf : (p + sent);
+            size_t chunk = bytes - sent;
+            if (ring_mute && chunk > sizeof(zero_buf)) chunk = sizeof(zero_buf);
+            ssize_t n = send(fd, src, chunk, MSG_NOSIGNAL | MSG_DONTWAIT);
             if (n > 0) {
                 sent += (size_t)n;
                 retries = 0;
@@ -307,7 +316,14 @@ static void adev_close_output_stream(struct audio_hw_device* dev, struct audio_s
 static int adev_init_check(const struct audio_hw_device* dev) { (void)dev; return 0; }
 static int adev_set_voice_volume(struct audio_hw_device* dev, float v) { (void)dev; (void)v; return 0; }
 static int adev_set_master_volume(struct audio_hw_device* dev, float v) { (void)dev; (void)v; return -ENOSYS; }
-static int adev_set_mode(struct audio_hw_device* dev, audio_mode_t m) { (void)dev; (void)m; return 0; }
+static int adev_set_mode(struct audio_hw_device* dev, audio_mode_t m) {
+    struct hd_audio_device* hd = (struct hd_audio_device*)dev;
+    if (hd->mode != m) {
+        hd->mode = m;
+        ALOGI("adev_set_mode: %d", (int)m);
+    }
+    return 0;
+}
 static int adev_set_mic_mute(struct audio_hw_device* dev, bool state) {
     ((struct hd_audio_device*)dev)->mic_mute = state; return 0;
 }
