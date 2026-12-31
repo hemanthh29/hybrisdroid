@@ -243,6 +243,15 @@ class CallChannel(dbus.service.Object):
         self._set_state(CALL_STATE_ACCEPTED, REASON_USER_REQUESTED, self.conn.self_handle, "accepted")
         self._set_state(CALL_STATE_ACTIVE, REASON_USER_REQUESTED, self.conn.self_handle, "active")
         _dispatch_android_action(self.conn.bridge, self.pkg, self.accept_id, "accept")
+        # Sailfish voicecall-ui is audio-only; on video calls, release its call
+        # screen right after Answer so the raised Android video call UI owns the display.
+        if self.is_video:
+            GLib.timeout_add(350, self._release_ui_for_video)
+
+    def _release_ui_for_video(self) -> bool:
+        if not self.closed:
+            self.close_internal(REASON_USER_REQUESTED, self.conn.self_handle, "handed_off_to_video")
+        return False
 
     @dbus.service.method(IFACE_CALL1, in_signature="uss", out_signature="")
     def Hangup(self, reason_code, detailed_reason, message):
@@ -453,10 +462,11 @@ class VoipConnection(dbus.service.Object):
                 if decline_id:
                     existing.decline_id = decline_id
                 return str(existing.path)
-        if caller and app_label and caller.lower() != app_label.lower() and app_label.lower() not in caller.lower():
-            contact_id = f"{caller} ({app_label})"
+        label = f"{app_label} · Video" if (is_video and app_label) else ("Video" if is_video else app_label)
+        if caller and label and caller.lower() != label.lower() and label.lower() not in caller.lower():
+            contact_id = f"{caller} ({label})"
         else:
-            contact_id = caller or app_label or pkg
+            contact_id = caller or label or pkg
         handle = self._get_or_create_handle(contact_id)
         chan_path = f"{self.path}/CallChannel{self._next_chan}"
         self._next_chan += 1

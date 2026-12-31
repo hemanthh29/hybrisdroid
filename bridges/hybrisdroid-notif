@@ -552,7 +552,7 @@ def _handle_post_json(data: dict) -> None:
                 return
             _last_call_raise[pkg] = now
         locked = _sailfish_screen_locked()
-        is_video = "video" in tl
+        is_video = bool(data.get("is_video", False)) or ("video" in tl)
         print(
             f"hybrisdroid-notif: INCOMING CALL -> pkg={pkg} locked={locked} video={is_video}",
             flush=True,

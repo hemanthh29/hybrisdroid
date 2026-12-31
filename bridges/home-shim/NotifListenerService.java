@@ -332,6 +332,13 @@ public class NotifListenerService extends NotificationListenerService {
         }
 
         try {
+            boolean isVideo = false;
+            if (isCall && extras != null) {
+                isVideo = extras.getBoolean("android.callIsVideo", false);
+                if (!isVideo && text != null) {
+                    isVideo = text.toLowerCase().contains("video");
+                }
+            }
             JSONObject obj = new JSONObject();
             obj.put("id", id);
             obj.put("pkg", pkg);
@@ -340,6 +347,9 @@ public class NotifListenerService extends NotificationListenerService {
             obj.put("when", n.when);
             obj.put("has_intent", openPi != null);
             obj.put("is_call", isCall);
+            if (isCall) {
+                obj.put("is_video", isVideo);
+            }
             if (actionsJson.length() > 0) {
                 obj.put("actions", actionsJson);
             }
