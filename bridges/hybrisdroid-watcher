@@ -370,15 +370,18 @@ def main() -> int:
         bufsize=1,
     )
     last_pkg = ""
-    park_until = 0.0
+    park_pending = 0
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
             if HOME_RE.search(line):
-                if active_app_state.get("parked") or time.monotonic() < park_until:
+                if park_pending > 0:
+                    park_pending -= 1
+                    print(f"hybrisdroid-watcher: consumed parked HOME event (pending={park_pending}, cards kept open)", flush=True)
+                    continue
+                if active_app_state.get("parked"):
                     # Expected HOME transition while already parked in Recents (or during
                     # screen lock/unlock wakeups): keep all Sailfish cards open!
-                    park_until = 0.0
                     print("hybrisdroid-watcher: parked HOME event ignored (cards kept open)", flush=True)
                     continue
                 pkg_to_close = active_app_state.get("pkg", "")
@@ -406,22 +409,21 @@ def main() -> int:
                         # 2. Park Android on headless HomeActivity so the app officially runs
                         #    onPause() -> onStop() (pauses Reels/video/audio & frees decode CPU,
                         #    while true background ForegroundService media & calls keep running).
-                        park_until = time.monotonic() + 2.0
+                        park_pending += 1
                         active_app_state["parked"] = True
                         subprocess.run(
                             LXC + ["/system/bin/am", "start", "-a", "android.intent.action.MAIN",
                                    "-c", "android.intent.category.HOME"],
                             check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                         )
-                        print(f"hybrisdroid-watcher: snapshot saved + parked on HomeActivity -> {pkg}", flush=True)
+                        print(f"hybrisdroid-watcher: snapshot saved + parked on HomeActivity -> {pkg} (pending={park_pending})", flush=True)
                     except Exception:
-                        park_until = 0.0
+                        pass
                 continue
             mf = FOCUS_RE.search(line)
             if mf:
                 pkg = mf.group(1)
                 if PKG_RE.match(pkg):
-                    park_until = 0.0
                     active_app_state["parked"] = False
                     active_app_state["pkg"] = pkg
                     last_pkg = pkg
